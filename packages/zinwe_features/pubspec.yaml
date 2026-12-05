@@ -1,0 +1,18 @@
+name: zinwe_features
+description: Zinwe feature screens shared by both apps (chat, tasks, notes). Empty until A1.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: 6.0.0
+  flutter_test:
+    sdk: flutter
