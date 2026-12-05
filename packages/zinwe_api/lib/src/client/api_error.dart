@@ -1,0 +1,92 @@
+/// Every failure the Zinwe API client throws. Callers switch on the subtype.
+///
+/// REST error bodies are `{"code": "<slug>", "detail": "<plain English>"}`
+/// (contracts/core.md §3.13); [code] and [detail] carry them when present.
+sealed class ApiError implements Exception {
+  const ApiError({this.code, this.detail});
+
+  /// The backend's error slug, e.g. `invalid_code`, if it sent one.
+  final String? code;
+
+  /// The backend's plain-English message, if it sent one.
+  final String? detail;
+}
+
+/// 426: this app version is too old (core §6). Show the update screen.
+final class UpdateRequiredError extends ApiError {
+  const UpdateRequiredError({
+    super.code,
+    super.detail,
+    this.minVersion,
+    this.latestVersion,
+    this.storeUrl,
+  });
+
+  final String? minVersion;
+  final String? latestVersion;
+  final String? storeUrl;
+
+  @override
+  String toString() => 'UpdateRequiredError(min: $minVersion)';
+}
+
+/// 401: the token is missing, revoked or expired (core §4.2). The session ends.
+final class UnauthorizedError extends ApiError {
+  const UnauthorizedError({super.code, super.detail});
+
+  @override
+  String toString() => 'UnauthorizedError($code)';
+}
+
+/// 429: too many tries. [retryAfter] says when to try again, if known.
+final class ThrottledError extends ApiError {
+  const ThrottledError({super.code, super.detail, this.retryAfter});
+
+  final Duration? retryAfter;
+
+  @override
+  String toString() => 'ThrottledError(retryAfter: $retryAfter)';
+}
+
+/// Any other non-2xx answer (400, 403, 404, 409, 5xx …).
+final class HttpStatusError extends ApiError {
+  const HttpStatusError({
+    required this.statusCode,
+    super.code,
+    super.detail,
+    this.body,
+  });
+
+  final int statusCode;
+
+  /// The decoded body, e.g. DRF field errors `{"version": ["…"]}`.
+  final Object? body;
+
+  @override
+  String toString() => 'HttpStatusError($statusCode, $code)';
+}
+
+/// What kind of transport failure happened.
+enum NetworkFailure { timeout, offline, cancelled, badCertificate, unknown }
+
+/// No usable answer arrived: offline, timeout, TLS problem.
+final class NetworkError extends ApiError {
+  const NetworkError(this.failure, {this.cause});
+
+  final NetworkFailure failure;
+  final Object? cause;
+
+  @override
+  String toString() => 'NetworkError($failure)';
+}
+
+/// The server answered 2xx but the body was not the shape we expect.
+final class ResponseFormatError extends ApiError {
+  const ResponseFormatError(this.message, {this.cause});
+
+  final String message;
+  final Object? cause;
+
+  @override
+  String toString() => 'ResponseFormatError($message)';
+}
