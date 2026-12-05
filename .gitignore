@@ -1,0 +1,23 @@
+# Dart / Flutter
+.dart_tool/
+build/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+coverage/
+*.iml
+.idea/
+.DS_Store
+
+# Android
+local.properties
+.gradle/
+.cxx/
+.kotlin/
+
+# Secrets: never commit. Upload keys and Firebase files live in
+# .claude\vault\ (see README "Firebase" and "Signing").
+key.properties
+*.jks
+*.keystore
+google-services.json

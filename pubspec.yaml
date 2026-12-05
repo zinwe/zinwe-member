@@ -1,0 +1,14 @@
+# Pub workspace root: one resolution and one pubspec.lock for the app and every shared package.
+# Run `flutter pub get` here (or in any member folder).
+name: zinwe_member_workspace
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+workspace:
+  - app
+  - packages/zinwe_api
+  - packages/zinwe_core
+  - packages/zinwe_ui
+  - packages/zinwe_features
