@@ -1,0 +1,18 @@
+# Launcher icon for Zinwe (io.zinwe.app). Regenerate with:
+#   dart run flutter_launcher_icons
+# Source: .claude/claude-team/controller/marketing/brand-kit/logo/zinwe-mark.png
+# (copied to assets/brand/). The PNG is cropped tight to the mark, so an inset
+# of 26% per side puts the mark at 48% of the 108dp adaptive canvas (~52dp,
+# about 80% of the 66dp safe zone): round masks never clip it.
+# Legacy icon (Android 7.x, API 24-25): zinwe-mark-legacy.png = the same mark
+# at 59% of a 1024px white square (the Zinwe Business JPG's proportions), so the
+# square icon is not full-bleed. Rebuild it the same way if the mark changes.
+flutter_launcher_icons:
+  android: true
+  ios: false
+  min_sdk_android: 24
+  image_path: assets/brand/zinwe-mark-legacy.png
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: assets/brand/zinwe-mark.png
+  adaptive_icon_foreground_inset: 26
+  adaptive_icon_monochrome: assets/brand/zinwe-mark.png
