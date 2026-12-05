@@ -89,8 +89,12 @@ dependencies:
       ref: core-v0.1.0
 ```
 
+zinwe-business also lists the same git refs under `dependency_overrides`, because a shared package's path dependency
+on another shared package (e.g. `zinwe_core` → `../zinwe_api`) resolves as "git at <commit>" and would clash with the
+direct tag (see zinwe-business README).
+
 Flow: change in `zinwe-member/packages/` → tests pass → bump versions + CHANGELOG → tag `core-vX.Y.Z` → push the tag →
-bump `ref:` in zinwe-business. Never edit shared code inside zinwe-business. For day-to-day work on both repos at
+bump every `ref:` in zinwe-business. Never edit shared code inside zinwe-business. For day-to-day work on both repos at
 once, zinwe-business has a `pubspec_overrides.yaml` that points at `../zinwe-member/packages/*` (see its README).
 
 Direct dependency versions are pinned exactly (see `PACKAGES.md`); zinwe-business pins the same versions.
