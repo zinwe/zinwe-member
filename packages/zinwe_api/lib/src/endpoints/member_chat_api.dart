@@ -1,0 +1,194 @@
+import '../client/zinwe_http.dart';
+import '../models/chat.dart';
+import '../models/chat_file.dart';
+import '../models/parse.dart';
+
+/// Team chat, admin chat and files for a signed-in member (member-api §3
+/// C1–C11, A1–A3, F1, F3–F7). Every route takes the `Member` token.
+///
+/// [clientRef] on a send is the uuid of the optimistic bubble; the answer and
+/// the live event echo it (core §3.7).
+final class MemberChatApi {
+  const MemberChatApi(this._http);
+
+  final ZinweHttp _http;
+
+  static const String _chat = '/api/member/chat/';
+  static const String _admin = '/api/member/admin-chat/';
+  static const String _files = '/api/member/chat/files/';
+
+  // --- C1–C11 team chat ------------------------------------------------------
+
+  /// C1: the member's groups and direct chats.
+  Future<List<Conversation>> conversations() async {
+    final res = await _http.get(_chat);
+    return parseList(res.data, Conversation.fromJson);
+  }
+
+  /// C2: one chat; 404 when it isn't theirs.
+  Future<Conversation> conversation(int id) async {
+    final res = await _http.get('$_chat$id/');
+    return parseObject(res.data, Conversation.fromJson);
+  }
+
+  /// C3: pin, mute or mark unread (only the keys given are sent).
+  Future<Conversation> setFlags(
+    int id, {
+    bool? pinned,
+    bool? muted,
+    bool? unread,
+  }) async {
+    final res = await _http.patch(
+      '$_chat$id/',
+      body: {'pinned': ?pinned, 'muted': ?muted, 'unread': ?unread},
+    );
+    return parseObject(res.data, Conversation.fromJson);
+  }
+
+  /// C4: a page of lines (50 by default, at most 200).
+  Future<List<ChatLine>> lines(
+    int id, {
+    int? after,
+    int? before,
+    int? limit,
+  }) async {
+    final res = await _http.get(
+      '$_chat$id/messages/',
+      query: {'after': ?after, 'before': ?before, 'limit': ?limit},
+    );
+    return parseList(res.data, ChatLine.fromJson);
+  }
+
+  /// C5: sends a line. [fileId] must be the member's own registration.
+  Future<ChatLine> send(
+    int id, {
+    required String body,
+    int? replyTo,
+    String? fileId,
+    String? clientRef,
+  }) async {
+    final res = await _http.post(
+      '$_chat$id/messages/',
+      body: {
+        'body': body,
+        'reply_to': ?replyTo,
+        'file_id': ?fileId,
+        'client_ref': ?clientRef,
+      },
+    );
+    return parseObject(res.data, ChatLine.fromJson);
+  }
+
+  /// C6: edits an own line (within 15 minutes).
+  Future<ChatLine> edit(int id, int lineId, String body) async {
+    final res = await _http.patch(
+      '$_chat$id/messages/$lineId/',
+      body: {'body': body},
+    );
+    return parseObject(res.data, ChatLine.fromJson);
+  }
+
+  /// C7: deletes an own line for everyone.
+  Future<ChatLine> deleteLine(int id, int lineId) async {
+    final res = await _http.delete('$_chat$id/messages/$lineId/');
+    return parseObject(res.data, ChatLine.fromJson);
+  }
+
+  /// C8: marks the chat read.
+  Future<void> markRead(int id) => _http.post('$_chat$id/read/');
+
+  /// C9: opens (or finds) the direct chat with a teammate.
+  Future<Conversation> startDirect(int memberId) async {
+    final res = await _http.post(
+      '${_chat}direct/',
+      body: {'member_id': memberId},
+    );
+    return parseObject(res.data, Conversation.fromJson);
+  }
+
+  /// C10: teammates this member shares a group with.
+  Future<List<TeamPerson>> people() async {
+    final res = await _http.get('${_chat}people/');
+    return parseList(res.data, TeamPerson.fromJson);
+  }
+
+  /// C11: reports a chat or one line to the owner. Returns the report id.
+  Future<int> report(int id, {int? messageId, String? note}) async {
+    final res = await _http.post(
+      '$_chat$id/report/',
+      body: {'message_id': ?messageId, 'note': ?note},
+    );
+    return parseObject(res.data, readId);
+  }
+
+  // --- A1–A3 admin chat (this member ↔ the owner) ----------------------------
+
+  /// A1: newest first, 50 per page; [before] pages back.
+  Future<List<AdminMessage>> adminLines({int? before}) async {
+    final res = await _http.get(_admin, query: {'before': ?before});
+    return parseList(res.data, AdminMessage.fromJson);
+  }
+
+  /// A2: a reply to the owner; [aboutTask] makes it a task thread line.
+  Future<AdminMessage> sendToOwner({
+    required String body,
+    String? fileId,
+    int? aboutTask,
+    String? clientRef,
+  }) async {
+    final res = await _http.post(
+      _admin,
+      body: {
+        'body': body,
+        'file_id': ?fileId,
+        'about_task': ?aboutTask,
+        'client_ref': ?clientRef,
+      },
+    );
+    return parseObject(res.data, AdminMessage.fromJson);
+  }
+
+  /// A3: marks the owner's lines read. Returns how many changed.
+  Future<int> markAdminRead() async {
+    final res = await _http.post('${_admin}read/');
+    return parseObject(res.data, (json) => readInt(json, 'marked'));
+  }
+
+  // --- F1, F3–F7 files --------------------------------------------------------
+
+  /// F1: may this member send files, and how big.
+  Future<FilesInfo> filesInfo() async {
+    final res = await _http.get(_files);
+    return parseObject(res.data, FilesInfo.fromJson);
+  }
+
+  /// F3: one file the member may see.
+  Future<ChatFile> file(String fileId) async {
+    final res = await _http.get('$_files${Uri.encodeComponent(fileId)}/');
+    return parseObject(res.data, ChatFile.fromJson);
+  }
+
+  /// F4: a relay link; 410 when the sender stopped sharing it.
+  Future<FileTicket> fileTicket(String fileId) async {
+    final res = await _http.post(
+      '$_files${Uri.encodeComponent(fileId)}/ticket/',
+    );
+    return parseObject(res.data, FileTicket.fromJson);
+  }
+
+  /// F5: the thumbnail path (root-relative), to load with the image cache.
+  String thumbPath(String fileId) =>
+      '$_files${Uri.encodeComponent(fileId)}/thumb/';
+
+  /// F6: stops sharing a file this member sent (from any of their devices).
+  Future<ChatFile> stopFile(String fileId) async {
+    final res = await _http.post('$_files${Uri.encodeComponent(fileId)}/stop/');
+    return parseObject(res.data, ChatFile.fromJson);
+  }
+
+  /// F7: files this member still shares, newest first.
+  Future<List<ChatFile>> sharedFiles() async {
+    final res = await _http.get('${_files}shared/');
+    return parseList(res.data, ChatFile.fromJson);
+  }
+}

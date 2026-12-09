@@ -40,3 +40,13 @@ String _kind(Object? data) => switch (data) {
   Map<Object?, Object?>() => 'an object',
   _ => 'an unknown value',
 };
+
+/// Reads an int field, e.g. `{"marked": 3}`.
+int readInt(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value is int) return value;
+  throw ResponseFormatError('No $key number');
+}
+
+/// Reads `{"id": n}` from a 201 answer.
+int readId(Map<String, Object?> json) => readInt(json, 'id');

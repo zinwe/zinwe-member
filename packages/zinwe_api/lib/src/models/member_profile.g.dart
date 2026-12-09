@@ -14,6 +14,12 @@ MemberProfile _$MemberProfileFromJson(Map<String, dynamic> json) =>
         email: $checkedConvert('email', (v) => v as String?),
         role: $checkedConvert('role', (v) => v as String?),
         pictureUrl: $checkedConvert('picture_url', (v) => v as String?),
+        picture: $checkedConvert(
+          'picture',
+          (v) => v == null
+              ? null
+              : MemberPicture.fromJson(v as Map<String, dynamic>),
+        ),
       );
       return val;
     }, fieldKeyMap: const {'pictureUrl': 'picture_url'});

@@ -17,6 +17,18 @@ final class SignedOutSignal {
   final String? detail;
 }
 
+/// Cancels one request (e.g. a 25 s long-poll when the app goes to the
+/// background). A cancelled request throws `NetworkError(cancelled)`.
+final class RequestCancel {
+  final CancelToken _token = CancelToken();
+
+  bool get isCancelled => _token.isCancelled;
+
+  void cancel() {
+    if (!_token.isCancelled) _token.cancel();
+  }
+}
+
 /// A decoded answer: status plus JSON body (null for 204).
 final class ApiResponse {
   const ApiResponse(this.statusCode, this.data);
@@ -32,6 +44,11 @@ final class ApiResponse {
 /// * [signedOut]: a request that carried a token got 401, so the token is
 ///   dead (revoked, expired, app access off) and the app must sign out.
 /// * [updateRequired]: any request got 426 (core §6).
+/// * [consentRequired]: a request that carried a token got 403
+///   `consent_required` (core §4.5): show the member notice step.
+///
+/// Nothing here logs: no `LogInterceptor`, no `print`. Tokens and bodies
+/// never reach a log (README "Security notes").
 ///
 /// Endpoint classes (e.g. `MemberAuthApi`) sit on top and parse models.
 final class ZinweHttp {
@@ -73,12 +90,23 @@ final class ZinweHttp {
       StreamController<SignedOutSignal>.broadcast();
   final StreamController<UpdateRequiredError> _updateRequired =
       StreamController<UpdateRequiredError>.broadcast();
+  final StreamController<ConsentRequiredError> _consentRequired =
+      StreamController<ConsentRequiredError>.broadcast();
 
   /// Fires when the server rejects our token. Listen once, at the session.
   Stream<SignedOutSignal> get signedOut => _signedOut.stream;
 
   /// Fires when the server says this app version is too old.
   Stream<UpdateRequiredError> get updateRequired => _updateRequired.stream;
+
+  /// Fires when a signed-in call hits the member notice gate (core §4.5).
+  Stream<ConsentRequiredError> get consentRequired => _consentRequired.stream;
+
+  /// Lets another part of the app report a 426 it learned elsewhere (the live
+  /// channel's close 4426), so one listener shows the update screen.
+  void reportUpdateRequired(UpdateRequiredError error) {
+    if (!_updateRequired.isClosed) _updateRequired.add(error);
+  }
 
   Future<ApiResponse> get(
     String path, {
@@ -92,6 +120,12 @@ final class ZinweHttp {
     bool authenticate = true,
   }) => request('POST', path, body: body, authenticate: authenticate);
 
+  Future<ApiResponse> put(String path, {Object? body}) =>
+      request('PUT', path, body: body);
+
+  Future<ApiResponse> patch(String path, {Object? body}) =>
+      request('PATCH', path, body: body);
+
   Future<ApiResponse> delete(
     String path, {
     Object? body,
@@ -99,20 +133,31 @@ final class ZinweHttp {
   }) => request('DELETE', path, body: body, authenticate: authenticate);
 
   /// Sends one request. Throws an [ApiError] for anything but a 2xx.
+  ///
+  /// [path] may be absolute (e.g. the live `poll_url`); [headers] are added
+  /// after the interceptors' own, so a caller can send the header
+  /// `Authorization: Live <ticket>` with `authenticate: false`. [receiveTimeout] overrides the
+  /// client's for one call (a long-poll waits up to 25 s on the server).
   Future<ApiResponse> request(
     String method,
     String path, {
     Object? body,
     Map<String, Object?>? query,
     bool authenticate = true,
+    Map<String, String>? headers,
+    Duration? receiveTimeout,
+    RequestCancel? cancel,
   }) async {
     try {
       final response = await _dio.request<Object?>(
         path,
         data: body,
         queryParameters: query,
+        cancelToken: cancel?._token,
         options: Options(
           method: method,
+          headers: headers,
+          receiveTimeout: receiveTimeout,
           extra: {ZinweRequestExtra.authenticate: authenticate},
         ),
       );
@@ -129,6 +174,7 @@ final class ZinweHttp {
     _dio.close(force: true);
     await _signedOut.close();
     await _updateRequired.close();
+    await _consentRequired.close();
   }
 
   void _signal(ApiError error, RequestOptions options) {
@@ -138,6 +184,9 @@ final class ZinweHttp {
         _signedOut.add(SignedOutSignal(code: code, detail: detail));
       case final UpdateRequiredError update:
         _updateRequired.add(update);
+      case final ConsentRequiredError consent
+          when options.extra[ZinweRequestExtra.authSent] == true:
+        _consentRequired.add(consent);
       default:
         break;
     }
@@ -178,6 +227,8 @@ ApiError _mapStatus(Response<Object?>? response) {
   switch (status) {
     case 401:
       return UnauthorizedError(code: code, detail: detail);
+    case 403 when code == 'consent_required':
+      return ConsentRequiredError(code: code, detail: detail);
     case 426:
       return UpdateRequiredError(
         code: code,

@@ -38,6 +38,16 @@ final class UnauthorizedError extends ApiError {
   String toString() => 'UnauthorizedError($code)';
 }
 
+/// 403 `consent_required` (core §4.5): this member session has not accepted
+/// the current member notice. Every member route but sign-out, `me`, the
+/// sessions list and `consent` answers this until `POST /api/member/consent/`.
+final class ConsentRequiredError extends ApiError {
+  const ConsentRequiredError({super.code, super.detail});
+
+  @override
+  String toString() => 'ConsentRequiredError()';
+}
+
 /// 429: too many tries. [retryAfter] says when to try again, if known.
 final class ThrottledError extends ApiError {
   const ThrottledError({super.code, super.detail, this.retryAfter});

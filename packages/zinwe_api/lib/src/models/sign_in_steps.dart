@@ -33,9 +33,9 @@ final class CompanyChoice {
 
   final int memberId;
 
-  /// TODO(A1, backend): core §4.1 lists the field as `company` without its
-  /// type. We read a plain name or an object with `name` until be-core
-  /// confirms the shape.
+  /// The company name. be-core (K2, `z_apps/views.py` `VerifyView`) sends a
+  /// plain string; an object with `name` is read too, so a later server that
+  /// sends `{name, …}` still works.
   @JsonKey(name: 'company', readValue: _readCompanyName)
   final String companyName;
 

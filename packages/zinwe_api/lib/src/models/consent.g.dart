@@ -11,8 +11,8 @@ Consent _$ConsentFromJson(Map<String, dynamic> json) => $checkedCreate(
   json,
   ($checkedConvert) {
     final val = Consent(
-      currentVersion: $checkedConvert('current_version', (v) => v as String),
       needsAcceptance: $checkedConvert('needs_acceptance', (v) => v as bool),
+      currentVersion: $checkedConvert('current_version', (v) => v as String?),
       version: $checkedConvert('version', (v) => v as String?),
       acceptedAt: $checkedConvert(
         'accepted_at',
@@ -23,8 +23,8 @@ Consent _$ConsentFromJson(Map<String, dynamic> json) => $checkedCreate(
     return val;
   },
   fieldKeyMap: const {
-    'currentVersion': 'current_version',
     'needsAcceptance': 'needs_acceptance',
+    'currentVersion': 'current_version',
     'acceptedAt': 'accepted_at',
     'noticeUrl': 'notice_url',
   },
