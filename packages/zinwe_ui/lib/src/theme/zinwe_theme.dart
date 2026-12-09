@@ -47,6 +47,7 @@ abstract final class ZinweTheme {
         );
 
     return ThemeData(
+      fontFamily: ZinweType.fontFamily,
       colorScheme: scheme,
       scaffoldBackgroundColor: ZinweColors.surface,
       textTheme: const TextTheme(
