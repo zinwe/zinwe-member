@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:zinwe_app/src/data.dart';
 import 'package:zinwe_app/src/platform/outside.dart';
 
@@ -116,6 +117,44 @@ void main() {
     });
   });
 
+  // Review a1a #2: after the server ends the session, the sign-in screen
+  // says why (core §3.13), in the server's words when it sent some.
+  group('signed out by the server', () {
+    testWidgets('app access off → sign-in with the reason line', (
+      tester,
+    ) async {
+      final rig = Rig(token: 'zm_1');
+      rig.adapter.on('GET', _me, 401, {
+        'code': 'app_access_off',
+        'detail': 'Asha turned the Zinwe app off for you.',
+      });
+      await rig.pump(tester);
+      expect(find.text('Sign in with your work email'), findsOneWidget);
+      expect(
+        find.text('Asha turned the Zinwe app off for you.'),
+        findsOneWidget,
+      );
+      expect(await rig.tokens.read(), isNull);
+    });
+
+    testWidgets('removed from the team with no detail → the plain line', (
+      tester,
+    ) async {
+      final rig = Rig(token: 'zm_1');
+      rig.adapter.on('GET', _me, 401, {'code': 'member_inactive'});
+      await rig.pump(tester);
+      expect(
+        find.text('Your account is turned off. Ask your owner.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('signing out yourself shows no line', (tester) async {
+      await Rig().pump(tester);
+      expect(find.byIcon(Icons.info_outline), findsNothing);
+    });
+  });
+
   group('member notice (L49)', () {
     testWidgets('sign-in that needs the notice shows it; I agree → home', (
       tester,
@@ -176,6 +215,27 @@ void main() {
       await tester.tap(find.text('Update Zinwe').last);
       await tester.pumpAndSettle();
       expect(rig.updater.calls.single, memberAppStoreUrl);
+    });
+
+    // Review a1a #13: a server store_url that is not an https Play link
+    // (or does not parse) opens our own Play page; the button never spins.
+    testWidgets('a strange store_url opens our own Play page', (tester) async {
+      for (final bad in [
+        'http://[::1',
+        'https://evil.example/zinwe.apk',
+        'market://details?id=io.zinwe.app',
+      ]) {
+        final rig = Rig(token: 'zm_1');
+        rig.adapter.on('GET', _me, 426, {
+          'code': 'update_required',
+          'store_url': bad,
+        });
+        await rig.pump(tester);
+        await tester.tap(find.text('Update Zinwe').last);
+        await tester.pumpAndSettle();
+        expect(rig.updater.calls.single, memberAppStoreUrl, reason: bad);
+        await tester.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('a 426 on any call shows Update; store failure says so', (
@@ -309,5 +369,26 @@ void main() {
     expect(lastUsedLabel(DateTime(2026, 12, 9, 20), now), 'Yesterday');
     expect(lastUsedLabel(DateTime(2026, 11, 2), now), '2 Nov');
     expect(lastUsedLabel(DateTime(2025, 11, 2), now), '2 Nov 2025');
+  });
+
+  // Review a1a #7: no "Last used active now", months keep their capital.
+  test('the other-phone subtitle reads as a sentence', () {
+    final now = DateTime(2026, 12, 10, 15);
+    expect(lastUsedLine(null, now), 'Not used yet');
+    expect(
+      lastUsedLine(now.subtract(const Duration(minutes: 1)), now),
+      'Active now',
+    );
+    expect(
+      lastUsedLine(now.subtract(const Duration(minutes: 20)), now),
+      'Last used 20 min ago',
+    );
+    expect(
+      lastUsedLine(now.subtract(const Duration(hours: 3)), now),
+      'Last used 3 h ago',
+    );
+    expect(lastUsedLine(DateTime(2026, 12, 9, 20), now), 'Last used yesterday');
+    expect(lastUsedLine(DateTime(2026, 12, 3), now), 'Last used 3 Dec');
+    expect(lastUsedLine(DateTime(2025, 11, 2), now), 'Last used 2 Nov 2025');
   });
 }

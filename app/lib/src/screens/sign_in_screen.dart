@@ -91,9 +91,16 @@ class _EmailStepState extends ConsumerState<_EmailStep> {
     final flow = ref.watch(memberSignInProvider);
     final links = ref.read(linkOpenerProvider);
     final env = ref.read(appEnvironmentProvider);
+    // Why the server ended the last session (core §3.13: show its code).
+    final session = ref.watch(sessionControllerProvider).value;
+    final ended = session is SessionSignedOut ? session.message : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (ended != null) ...[
+          _SignedOutNotice(message: ended),
+          const SizedBox(height: ZinweSpacing.x6),
+        ],
         const Text('Sign in with your work email', style: ZinweType.phoneTitle),
         const SizedBox(height: ZinweSpacing.x2),
         const Text(
@@ -170,6 +177,36 @@ class _EmailStepState extends ConsumerState<_EmailStep> {
       ],
     );
   }
+}
+
+/// One line saying why this phone was signed out (app access off, removed
+/// from the team, signed out from another phone, not used for 60 days).
+class _SignedOutNotice extends StatelessWidget {
+  const _SignedOutNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: ZinweColors.accentTint,
+        borderRadius: BorderRadius.circular(ZinweRadii.card),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(ZinweSpacing.x3),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.info_outline, size: 20, color: ZinweColors.warn),
+            const SizedBox(width: ZinweSpacing.x2),
+            Expanded(child: Text(message, style: ZinweType.body)),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _CodeStep extends ConsumerStatefulWidget {

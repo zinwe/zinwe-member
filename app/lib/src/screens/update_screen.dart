@@ -23,16 +23,21 @@ class _UpdateScreenState extends ConsumerState<UpdateScreen> {
 
   Future<void> _update() async {
     final gate = ref.read(versionGateProvider);
-    final store = gate.storeUrl;
     setState(() {
       _busy = true;
       _error = null;
     });
-    final outcome = await ref
-        .read(appUpdaterProvider)
-        .update(
-          storeUrl: store == null || store.isEmpty ? null : Uri.parse(store),
-        );
+    UpdateOutcome outcome;
+    try {
+      outcome = await ref
+          .read(appUpdaterProvider)
+          .update(
+            // Only an https Play link from the server; else our own page.
+            storeUrl: safeStoreUrl(gate.storeUrl, fallback: memberAppStoreUrl),
+          );
+    } on Object {
+      outcome = UpdateOutcome.failed;
+    }
     if (!mounted) return;
     setState(() {
       _busy = false;

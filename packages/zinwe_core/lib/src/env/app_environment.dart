@@ -74,8 +74,24 @@ final class AppEnvironment {
   bool get isDev => flavor == Flavor.dev;
 
   /// A page on the website, e.g. the member notice `/legal/member-notice`.
-  /// An absolute URL is kept as it is.
-  Uri webPage(String path) => Uri.parse(flavor.webBaseUrl).resolve(path);
+  ///
+  /// [path] may come from the server (`notice_url`), so only a relative path
+  /// or an `https` URL on the website's own host is used; anything else
+  /// (another host, `http`, `intent:`, a broken value) opens [fallback] on
+  /// the website instead (review a1a #13).
+  Uri webPage(String path, {String fallback = '/'}) {
+    final base = Uri.parse(flavor.webBaseUrl);
+    final parsed = Uri.tryParse(path.trim());
+    if (parsed != null && path.trim().isNotEmpty) {
+      final page = base.resolveUri(parsed);
+      if (page.scheme == 'https' &&
+          page.host.toLowerCase() == base.host.toLowerCase() &&
+          !page.hasPort) {
+        return page;
+      }
+    }
+    return base.resolve(fallback);
+  }
 
   /// The name shown in the app, e.g. "Zinwe Dev".
   String get displayName =>

@@ -6,6 +6,7 @@ export 'src/device/device_identity.dart';
 export 'src/env/app_environment.dart';
 export 'src/env/app_kind.dart';
 export 'src/env/flavor.dart';
+export 'src/env/store_link.dart';
 export 'src/live/ids.dart';
 export 'src/live/io_live_deps.dart';
 export 'src/live/live_client.dart';

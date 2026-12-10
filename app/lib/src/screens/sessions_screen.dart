@@ -98,7 +98,7 @@ class _SessionRowState extends ConsumerState<_SessionRow> {
     final name = s.deviceName ?? (s.platform == 'web' ? 'Browser' : 'Phone');
     final used = s.current
         ? 'This phone'
-        : 'Last used ${lastUsedLabel(s.lastUsedAt, widget.now).toLowerCase()}';
+        : lastUsedLine(s.lastUsedAt, widget.now);
     return ZinweChoiceRow(
       showInitials: false,
       leading: Icon(

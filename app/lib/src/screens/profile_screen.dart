@@ -25,6 +25,7 @@ class ProfileScreen extends ConsumerWidget {
     final value = me.value;
     final notice = env.webPage(
       value?.consent.noticeUrl ?? '/legal/member-notice',
+      fallback: '/legal/member-notice',
     );
     return Scaffold(
       appBar: AppBar(title: const Text('Profile')),

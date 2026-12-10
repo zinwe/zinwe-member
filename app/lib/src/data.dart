@@ -53,3 +53,13 @@ String lastUsedLabel(DateTime? at, DateTime now) {
   final date = '${local.day} ${_months[local.month - 1]}';
   return local.year == now.year ? date : '$date ${local.year}';
 }
+
+/// The subtitle of another phone in "Signed-in phones": "Active now" and
+/// "Not used yet" stand alone; the rest read "Last used 5 min ago",
+/// "Last used yesterday", "Last used 3 Dec" (month keeps its capital).
+String lastUsedLine(DateTime? at, DateTime now) {
+  final label = lastUsedLabel(at, now);
+  if (at == null || label == 'Active now') return label;
+  if (label == 'Yesterday') return 'Last used yesterday';
+  return 'Last used $label';
+}

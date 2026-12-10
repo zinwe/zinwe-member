@@ -20,6 +20,7 @@ class ConsentScreen extends ConsumerWidget {
     final env = ref.watch(appEnvironmentProvider);
     final notice = env.webPage(
       gate.consent?.noticeUrl ?? '/legal/member-notice',
+      fallback: '/legal/member-notice',
     );
     return PopScope(
       canPop: false,
