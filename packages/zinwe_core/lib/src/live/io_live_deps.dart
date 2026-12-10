@@ -68,14 +68,14 @@ Future<WebSocket> _defaultConnect(String url, Map<String, String> headers) =>
     WebSocket.connect(url, headers: headers);
 
 /// The real [LiveDeps]: [LiveApi] over the app's one HTTP client (so the
-/// ticket carries `X-Zinwe-App` and the member token), `dart:io` WebSocket,
-/// the [LiveCursorStore], and `dart:async` timers.
+/// ticket carries `X-Zinwe-App` and the member token), `dart:io` WebSocket
+/// and `dart:async` timers. The cursor lives in memory here; the app wraps
+/// these deps in [PersistedCursorDeps] to keep it between runs.
 final class IoLiveDeps implements LiveDeps {
   IoLiveDeps({
     required this._api,
     required this.apiBase,
     required this.appHeader,
-    required this._cursors,
     this.client = 'android',
     SocketConnector? connect,
     Random? random,
@@ -88,7 +88,7 @@ final class IoLiveDeps implements LiveDeps {
   /// `X-Zinwe-App` for the socket handshake (core §6).
   final String appHeader;
   final String client;
-  final LiveCursorStore _cursors;
+  StoredCursor? _cursor;
   final SocketConnector _connect;
   final Random _random;
 
@@ -133,16 +133,10 @@ final class IoLiveDeps implements LiveDeps {
   );
 
   @override
-  StoredCursor? loadCursor() {
-    final v = _cursors.value;
-    return v == null
-        ? null
-        : StoredCursor(subject: v.subject, cursor: v.cursor);
-  }
+  StoredCursor? loadCursor() => _cursor;
 
   @override
-  void saveCursor(StoredCursor value) =>
-      _cursors.save(value.subject, value.cursor);
+  void saveCursor(StoredCursor value) => _cursor = value;
 
   @override
   Object setTimer(void Function() fn, int ms) =>
@@ -156,6 +150,57 @@ final class IoLiveDeps implements LiveDeps {
 
   @override
   double random() => _random.nextDouble();
+}
+
+/// [LiveDeps] whose cursor is kept in a [LiveCursorStore] (core §3.8
+/// "Client persistence"); everything else goes to [inner].
+final class PersistedCursorDeps implements LiveDeps {
+  PersistedCursorDeps(this.inner, this.cursors);
+
+  final LiveDeps inner;
+  final LiveCursorStore cursors;
+
+  @override
+  StoredCursor? loadCursor() {
+    final v = cursors.value;
+    return v == null
+        ? null
+        : StoredCursor(subject: v.subject, cursor: v.cursor);
+  }
+
+  @override
+  void saveCursor(StoredCursor value) =>
+      cursors.save(value.subject, value.cursor);
+
+  @override
+  Future<HttpResult> requestTicket() => inner.requestTicket();
+
+  @override
+  Future<HttpResult> requestConfig() => inner.requestConfig();
+
+  @override
+  Future<HttpResult> poll(
+    String url,
+    String ticket,
+    String? after,
+    LiveAbort abort,
+  ) => inner.poll(url, ticket, after, abort);
+
+  @override
+  LiveSocket openSocket(String url, LiveSocketHandlers handlers) =>
+      inner.openSocket(url, handlers);
+
+  @override
+  Object setTimer(void Function() fn, int ms) => inner.setTimer(fn, ms);
+
+  @override
+  void clearTimer(Object handle) => inner.clearTimer(handle);
+
+  @override
+  int now() => inner.now();
+
+  @override
+  double random() => inner.random();
 }
 
 final class _IoSocket implements LiveSocket {

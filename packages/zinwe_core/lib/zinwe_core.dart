@@ -2,18 +2,23 @@
 /// token storage, session state and the signed-in / signed-out router.
 library;
 
+export 'src/device/device_identity.dart';
 export 'src/env/app_environment.dart';
 export 'src/env/app_kind.dart';
 export 'src/env/flavor.dart';
 export 'src/live/ids.dart';
 export 'src/live/io_live_deps.dart';
 export 'src/live/live_client.dart';
+export 'src/live/live_runtime.dart';
 export 'src/live/machine.dart';
 export 'src/live/order.dart';
 export 'src/live/types.dart';
 export 'src/providers.dart';
 export 'src/router/zinwe_router.dart';
+export 'src/session/consent_gate.dart';
+export 'src/session/member_sign_in.dart';
 export 'src/session/session_controller.dart';
 export 'src/session/session_state.dart';
+export 'src/session/version_gate.dart';
 export 'src/storage/key_value_store.dart';
 export 'src/storage/token_store.dart';

@@ -9,6 +9,7 @@ environment:
   flutter: ">=3.50.0"
 
 dependencies:
+  device_info_plus: 13.3.0
   flutter:
     sdk: flutter
   flutter_riverpod: 3.5.0

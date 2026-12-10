@@ -42,6 +42,58 @@ void main() {
     });
   });
 
+  group('gates', () {
+    const signedIn = AsyncData<SessionState>(SessionSignedIn());
+    const signedOut = AsyncData<SessionState>(SessionSignedOut());
+    const loading = AsyncLoading<SessionState>();
+
+    test('update required wins over everything', () {
+      for (final session in [signedIn, signedOut, loading]) {
+        expect(
+          sessionRedirect(session: session, path: '/', updateRequired: true),
+          '/update',
+        );
+        expect(
+          sessionRedirect(
+            session: session,
+            path: '/update',
+            updateRequired: true,
+          ),
+          isNull,
+        );
+      }
+    });
+
+    test('signed in with the notice pending goes to consent and stays', () {
+      expect(
+        sessionRedirect(session: signedIn, path: '/', consentNeeded: true),
+        '/consent',
+      );
+      expect(
+        sessionRedirect(
+          session: signedIn,
+          path: '/consent',
+          consentNeeded: true,
+        ),
+        isNull,
+      );
+      expect(
+        sessionRedirect(
+          session: signedOut,
+          path: '/consent',
+          consentNeeded: true,
+        ),
+        '/sign-in',
+      );
+    });
+
+    test('gates that no longer apply go home', () {
+      expect(sessionRedirect(session: signedIn, path: '/consent'), '/');
+      expect(sessionRedirect(session: signedIn, path: '/update'), '/');
+      expect(sessionRedirect(session: signedOut, path: '/update'), '/sign-in');
+    });
+  });
+
   group('createZinweRouter', () {
     final routerProvider = Provider<GoRouter>(
       (ref) => createZinweRouter(

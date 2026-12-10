@@ -1,0 +1,157 @@
+// MB4: the live channel inside the app: runs while signed in, the notice
+// accepted and the version allowed; stops on pause; turns its signals into
+// app state.
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zinwe_core/testing.dart';
+import 'package:zinwe_core/zinwe_core.dart';
+
+import '../support/harness.dart';
+
+Future<(ProviderContainer, FakeLiveServer, MemoryTokenStore)> boot({
+  String? token = 'zm_1',
+  HttpClientAdapter? adapter,
+  MemoryKeyValueStore? store,
+}) async {
+  final server = FakeLiveServer();
+  final tokens = MemoryTokenStore(token);
+  final c = makeContainer(
+    tokens: tokens,
+    adapter: adapter ?? ScriptAdapter(),
+    liveDeps: server.deps(),
+    store: store,
+  );
+  c.listen(liveRuntimeProvider, (_, _) {});
+  await c.read(sessionControllerProvider.future);
+  await settle();
+  return (c, server, tokens);
+}
+
+void main() {
+  test('signed in → the channel runs and screens hear events; the cursor '
+      'is the one this phone saved', () async {
+    final (c, server, _) = await boot();
+    expect(server.ticketCalls, 1);
+    expect(c.read(liveRuntimeProvider).phase, LivePhase.synced);
+    final heard = <LiveNote>[];
+    final sub = c.read(liveRuntimeProvider.notifier).notes.listen(heard.add);
+    addTearDown(sub.cancel);
+    server.emit('chat.message.new', {'conversation_id': 3});
+    await settle();
+    expect(heard.whereType<EventNote>().single.event.id, '10241');
+  });
+
+  test('signed out → nothing runs', () async {
+    final (c, server, _) = await boot(token: null);
+    expect(server.ticketCalls, 0);
+    expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
+  });
+
+  test('pause stops the socket; resume replays what was missed from the '
+      'stored cursor', () async {
+    final store = MemoryKeyValueStore();
+    final (c, server, _) = await boot(store: store);
+    final runtime = c.read(liveRuntimeProvider.notifier);
+    final heard = <LiveNote>[];
+    final sub = runtime.notes.listen(heard.add);
+    addTearDown(sub.cancel);
+    runtime.paused();
+    await settle();
+    expect(server.sockets.single.closed, isTrue);
+    expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
+    server.emit('task.upsert', {'task_id': 1, 'rev': 2});
+    runtime.resumed();
+    await settle();
+    expect(server.ticketCalls, 2);
+    expect(server.last!.sent.first['cursor'], '10240');
+    final ev = heard.whereType<EventNote>().single;
+    expect((ev.event.id, ev.replay), ('10241', true));
+    await c.read(liveCursorStoreProvider).flush();
+    expect(store.values['zinwe.zinwe.live.cursor'], contains('10241'));
+  });
+
+  test('ticket 403 consent_required → the notice step, the channel stops; '
+      'accepting starts it again', () async {
+    final adapter = ScriptAdapter()
+      ..on('GET', '/api/member/me/', 200, {
+        'member': {'id': 34, 'name': 'K', 'email': 'k@a.in', 'role': 'x'},
+        'company': {'id': 12, 'name': 'Acme'},
+        'session': {'id': 's', 'current': true},
+        'consent': {'current_version': '2026-10-22', 'needs_acceptance': false},
+      })
+      ..on('GET', '/api/member/me/', 200, {
+        'member': {'id': 34, 'name': 'K', 'email': 'k@a.in', 'role': 'x'},
+        'company': {'id': 12, 'name': 'Acme'},
+        'session': {'id': 's', 'current': true},
+        'consent': {'current_version': '2026-10-22', 'needs_acceptance': true},
+      })
+      ..on('POST', '/api/member/consent/', 200, {
+        'consent': {'current_version': '2026-10-22', 'needs_acceptance': false},
+      });
+    final server = FakeLiveServer()
+      ..ticketQueue.add(const HttpFail(403, {'code': 'consent_required'}));
+    final c = makeContainer(
+      tokens: MemoryTokenStore('zm_1'),
+      adapter: adapter,
+      liveDeps: server.deps(),
+    );
+    c
+      ..listen(liveRuntimeProvider, (_, _) {})
+      ..listen(consentGateProvider, (_, _) {});
+    await c.read(sessionControllerProvider.future);
+    await settle();
+    await settle();
+    expect(c.read(consentGateProvider).needed, isTrue);
+    expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
+    expect(server.ticketCalls, 1);
+    expect(await c.read(consentGateProvider.notifier).accept(), isTrue);
+    await settle();
+    expect(server.ticketCalls, 2);
+    expect(c.read(liveRuntimeProvider).phase, LivePhase.synced);
+  });
+
+  test('a ticket refused with a session code signs this phone out', () async {
+    final server = FakeLiveServer()
+      ..ticketQueue.add(const HttpFail(403, {'code': 'app_access_off'}));
+    final tokens = MemoryTokenStore('zm_1');
+    final c = makeContainer(
+      tokens: tokens,
+      adapter: ScriptAdapter(),
+      liveDeps: server.deps(),
+    );
+    c.listen(liveRuntimeProvider, (_, _) {});
+    await c.read(sessionControllerProvider.future);
+    await settle();
+    await settle();
+    expect(
+      c.read(sessionControllerProvider).value,
+      const SessionSignedOut(reason: 'app_access_off'),
+    );
+    expect(await tokens.read(), isNull);
+  });
+
+  test('close 4426 → the update screen gate, the channel stays off', () async {
+    final (c, server, _) = await boot();
+    c.listen(versionGateProvider, (_, _) {});
+    server.closeAll(4426, 'update_required');
+    await settle();
+    await settle();
+    expect(c.read(versionGateProvider).required, isTrue);
+    c.read(liveRuntimeProvider.notifier).resumed();
+    await settle();
+    expect(server.ticketCalls, 1);
+  });
+
+  test('signing out stops the channel and forgets the cursor', () async {
+    final store = MemoryKeyValueStore();
+    final (c, server, _) = await boot(store: store);
+    await c.read(liveCursorStoreProvider).flush();
+    expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isTrue);
+    await c.read(sessionControllerProvider.notifier).signOut();
+    await settle();
+    expect(server.sockets.single.closed, isTrue);
+    expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
+    expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isFalse);
+  });
+}

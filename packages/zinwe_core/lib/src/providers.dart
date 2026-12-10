@@ -51,19 +51,41 @@ final appVersionApiProvider = Provider<AppVersionApi>(
   (ref) => AppVersionApi(ref.watch(zinweHttpProvider)),
 );
 
-/// Tells the server this phone signs out: the member or the owner call,
-/// by app.
+final memberChatApiProvider = Provider<MemberChatApi>(
+  (ref) => MemberChatApi(ref.watch(zinweHttpProvider)),
+);
+
+final memberProfileApiProvider = Provider<MemberProfileApi>(
+  (ref) => MemberProfileApi(ref.watch(zinweHttpProvider)),
+);
+
+final memberWorkApiProvider = Provider<MemberWorkApi>(
+  (ref) => MemberWorkApi(ref.watch(zinweHttpProvider)),
+);
+
+final pushApiProvider = Provider<PushApi>(
+  (ref) => PushApi(ref.watch(zinweHttpProvider)),
+);
+
+final liveApiProvider = Provider<LiveApi>(
+  (ref) => LiveApi(ref.watch(zinweHttpProvider)),
+);
+
+/// Tells the server this phone signs out.
+///
+/// * Member app: `POST /api/member/auth/logout/` ends this phone's session.
+/// * Business app: nothing. The owner shares one token with the web
+///   dashboard, so the phone only forgets it (DECISIONS L54); never
+///   `POST /api/auth/logout/` from the phone.
 final serverSignOutProvider = Provider<Future<void> Function()>((ref) {
   return switch (ref.watch(appEnvironmentProvider).kind) {
     AppKind.member => ref.watch(memberAuthApiProvider).logout,
-    AppKind.business => ref.watch(ownerAuthApiProvider).logout,
+    AppKind.business => () async {},
   };
 });
 
-/// Fires when the server answers 426 (core §6).
-///
-/// TODO(A1): an "Update Zinwe" screen once its board is OK'd; the router
-/// sends people there from this stream.
+/// Fires when the server answers 426 (core §6). The update screen reads
+/// `versionGateProvider`, which listens to the same signal.
 final updateRequiredProvider = StreamProvider<UpdateRequiredError>(
   (ref) => ref.watch(zinweHttpProvider).updateRequired,
 );

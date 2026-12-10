@@ -35,6 +35,30 @@ class SessionController extends AsyncNotifier<SessionState> {
     state = const AsyncData(SessionSignedIn());
   }
 
+  /// The server ended the session another way than a 401 on a call (the
+  /// live channel's ticket answered with a session code). [code] is the
+  /// server's slug, e.g. `session_revoked`.
+  Future<void> serverEnded(String? code) async {
+    if (state.value is SessionSignedOut) return;
+    await _endLocally(code);
+  }
+
+  /// "Sign out everywhere" (member app): ends every phone and browser
+  /// session on the server, then this phone. The member's PC stays linked.
+  /// Offline or a server error: nothing changes here and the error is
+  /// thrown, so the screen can say so. A dead token signs out anyway.
+  Future<void> signOutEverywhere() async {
+    _signingOut = true;
+    try {
+      await ref.read(memberSessionsApiProvider).signOutAll();
+    } on UnauthorizedError {
+      // Already gone on the server.
+    } finally {
+      _signingOut = false;
+    }
+    await _endLocally(null);
+  }
+
   /// Signs out on the server (best effort) and on this phone (always).
   /// Signing out must work offline and with a dead token (core §4.5, X-14).
   Future<void> signOut() async {
