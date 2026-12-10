@@ -73,6 +73,10 @@ final class AppEnvironment {
 
   bool get isDev => flavor == Flavor.dev;
 
+  /// A page on the website, e.g. the member notice `/legal/member-notice`.
+  /// An absolute URL is kept as it is.
+  Uri webPage(String path) => Uri.parse(flavor.webBaseUrl).resolve(path);
+
   /// The name shown in the app, e.g. "Zinwe Dev".
   String get displayName =>
       isDev ? '${kind.displayName} Dev' : kind.displayName;

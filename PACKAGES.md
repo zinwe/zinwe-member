@@ -23,16 +23,33 @@ Toolchain: Flutter 3.50.1 · Dart 3.14.0 · AGP 9.3.1 · Kotlin 2.4.20 · Gradle
 | flutter_lints | 6.0.0 | all (dev) | lint base (strict rules on top in `analysis_options.yaml`) |
 | test | 1.32.0 | zinwe_api (dev) | pure Dart tests |
 
+## Added in A1 (MB1–MB7)
+
+| Package | Version | Where | Why |
+|---|---|---|---|
+| device_info_plus | 13.3.0 | zinwe_core | device name and Android version for the sign-in `ClientInfo` (core §4.1); the roadmap row below |
+| in_app_update | 5.0.0 | app | MB7: Play's immediate update after a 426 / `update: required`; falls back to the store page |
+| url_launcher | 6.3.3 | app | open the member notice page and the Play Store page (MB2 notice row, MB7 fallback) |
+| dio | 5.11.1 | app (dev) | same pin as zinwe_api; app widget tests script HTTP answers with a `HttpClientAdapter` |
+
+Not added, on purpose:
+- **web_socket_channel**: the live client (MB4) uses `dart:io` `WebSocket` directly (Android only, one less
+  package); the socket sits behind `LiveDeps`, so swapping is one file (`io_live_deps.dart`).
+- **shared_preferences**: the live cursor and install id use the existing `flutter_secure_storage` through
+  `KeyValueStore`; cursor writes are coalesced so the Keystore is not hit per event.
+- **uuid**: the install id is a v4 UUID from `Random.secure()` (`uuidV4()` in zinwe_core).
+- **drift**: offline chat lands with the chat milestone.
+
 Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `google-services.json` exists).
 
 ## Added later (roadmap "Packages we use")
 
 | Need | Package | Step |
 |---|---|---|
-| Live updates (v1.7 channel) | web_socket_channel | A1 |
+| Live updates (v1.7 channel) | web_socket_channel | not needed: `dart:io` WebSocket (MB4) |
 | Offline chat, messages waiting to send | drift (SQLite) | A1 |
 | Push notifications | firebase_core, firebase_messaging, flutter_local_notifications | A1 |
-| Device name / OS for sign-in `ClientInfo` | device_info_plus | A1 |
+| Device name / OS for sign-in `ClientInfo` | device_info_plus | A1 (added, MB2) |
 | Fingerprint before a Secret card shows | local_auth | A2 |
 | Share from WhatsApp and other apps | receive_sharing_intent | A2 |
 | Voice notes | record, just_audio | A2 |
@@ -40,4 +57,4 @@ Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `goog
 | Home-screen voice widget | home_widget (+ Kotlin Jetpack Glance part) | A2 |
 | Files and photos | file_picker, image_picker, open_filex | A1/A2 |
 | Crashes and usage | firebase_crashlytics, posthog_flutter | A1 |
-| App updates | in_app_update | A2 |
+| App updates | in_app_update | A2 (added early, MB7) |

@@ -50,4 +50,31 @@ void main() {
     expect(business.displayName, 'Zinwe Business Dev');
     expect(business.identity.app, 'zinwe_business');
   });
+
+  test('web pages resolve against the flavour website', () {
+    final dev = AppEnvironment.resolve(
+      kind: AppKind.member,
+      flavorName: 'dev',
+      appVersion: '1',
+      buildNumber: '1',
+    );
+    final prod = AppEnvironment.resolve(
+      kind: AppKind.member,
+      flavorName: 'prod',
+      appVersion: '1',
+      buildNumber: '1',
+    );
+    expect(
+      dev.webPage('/legal/member-notice').toString(),
+      'https://dev.frontend.zinwe.io/legal/member-notice',
+    );
+    expect(
+      prod.webPage('/legal/member-notice').toString(),
+      'https://zinwe.io/legal/member-notice',
+    );
+    expect(
+      prod.webPage('https://example.com/x').toString(),
+      'https://example.com/x',
+    );
+  });
 }

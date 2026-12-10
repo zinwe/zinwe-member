@@ -27,8 +27,12 @@ class ZinweChoiceRow extends StatelessWidget {
     this.leading,
     this.showInitials = true,
     this.trailing,
+    this.card = true,
     super.key,
   });
+
+  /// Draw its own bordered card. False for rows stacked in one card.
+  final bool card;
 
   final String title;
   final String? subtitle;
@@ -54,8 +58,8 @@ class ZinweChoiceRow extends StatelessWidget {
                 ),
               )
             : null);
-    return Card(
-      clipBehavior: Clip.antiAlias,
+    final row = Material(
+      type: MaterialType.transparency,
       child: InkWell(
         onTap: onTap,
         child: ConstrainedBox(
@@ -95,5 +99,6 @@ class ZinweChoiceRow extends StatelessWidget {
         ),
       ),
     );
+    return card ? Card(clipBehavior: Clip.antiAlias, child: row) : row;
   }
 }

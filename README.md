@@ -10,12 +10,13 @@ zinwe-member/
 ├─ analysis_options.yaml     shared lint rules (strict casts/inference/raw types)
 ├─ app/                      the Zinwe member app: its screens and navigation only
 │  ├─ lib/main.dart
-│  ├─ lib/src/               app.dart, router.dart, screens/
+│  ├─ lib/src/               app.dart, router.dart, routes.dart, data.dart, screens/, platform/ (links, Play update)
 │  ├─ assets/brand/          zinwe-mark.png (launcher icon + sign-in mark)
 │  └─ android/               Kotlin DSL Gradle, flavours dev/prod
 ├─ packages/
 │  ├─ zinwe_api/             pure Dart: dio client, interceptors, typed errors, models, endpoints
-│  ├─ zinwe_core/            environment/flavours, secure token store, session (Riverpod), router (go_router)
+│  ├─ zinwe_core/            environment/flavours, secure token store, session, sign-in, notice + version gates,
+│  │                         live client (lib/src/live, fake server in lib/testing.dart), router (go_router)
 │  ├─ zinwe_ui/              design tokens, theme, base widgets
 │  └─ zinwe_features/        shared feature screens (empty until A1: chat, tasks, notes)
 └─ tools/
@@ -134,11 +135,15 @@ locally; such a build cannot be uploaded to Play.
 ## Security notes
 
 - Tokens (`zm_…` member token) are kept only in `flutter_secure_storage` (Android Keystore) behind `TokenStore`;
-  never logged, never in widget state.
+  never logged, never in widget state. Live tickets are never logged either; the live client reports internal
+  faults through a callback with no payloads.
+- The install id and the live cursor are in the same secure storage (`KeyValueStore`); the cursor is cleared on
+  sign-out.
 - `android:allowBackup="false"`: a restored backup must not carry a session to another phone.
 - Android permissions are asked only when a feature needs them, with a one-line reason (none in A0).
 
 ## Status
 
-A0 scaffold (milestone A0.3). No real screens yet: the phone boards are waiting for the owner's OK
-(DECISIONS "Gate P log"). See `CHANGELOG.md`.
+A1 in progress. Built from the OK'd member boards (Gate P, L58): sign-in (email, code, choose team), member
+notice, Update Zinwe, Profile (partial: who, signed-in phones, notice, sign out). The live client runs while
+signed in. Today, chat, tasks and push come in later milestones. See `CHANGELOG.md`.
