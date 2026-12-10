@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -78,6 +79,24 @@ final class ScriptAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+/// Never answers (a request lost on a dead network).
+final class HangingAdapter implements HttpClientAdapter {
+  final List<RequestOptions> requests = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    requests.add(options);
+    return Completer<ResponseBody>().future;
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 final class FakeDeviceReader implements DeviceDetailsReader {
   const FakeDeviceReader();
 
@@ -88,13 +107,15 @@ final class FakeDeviceReader implements DeviceDetailsReader {
 
 /// A container with an in-memory token store and a stubbed HTTP client.
 ProviderContainer makeContainer({
-  required MemoryTokenStore tokens,
+  required TokenStore tokens,
   HttpClientAdapter? adapter,
   Future<void> Function()? serverSignOut,
   AppEnvironment? environment,
-  MemoryKeyValueStore? store,
+  KeyValueStore? store,
   LiveDeps? liveDeps,
   DateTime Function()? clock,
+  Duration? consentWait,
+  DeviceDetailsReader? deviceReader,
 }) {
   final env = environment ?? testEnvironment;
   final http = ZinweHttp(
@@ -111,7 +132,11 @@ ProviderContainer makeContainer({
       tokenStoreProvider.overrideWithValue(tokens),
       zinweHttpProvider.overrideWithValue(http),
       keyValueStoreProvider.overrideWithValue(store ?? MemoryKeyValueStore()),
-      deviceDetailsReaderProvider.overrideWithValue(const FakeDeviceReader()),
+      deviceDetailsReaderProvider.overrideWithValue(
+        deviceReader ?? const FakeDeviceReader(),
+      ),
+      if (consentWait != null)
+        consentCheckWaitProvider.overrideWithValue(consentWait),
       if (liveDeps != null) liveDepsProvider.overrideWithValue(liveDeps),
       if (clock != null) clockProvider.overrideWithValue(clock),
       if (serverSignOut != null)

@@ -30,6 +30,8 @@ abstract final class ZinweRoutes {
 /// * [updateRequired] → the update screen, whatever else is true;
 /// * session still loading → splash;
 /// * signed out (or the session could not be read) → sign-in;
+/// * signed in while the opening notice check has not answered yet
+///   ([consentChecked] false) → splash;
 /// * signed in with the notice to accept ([consentNeeded]) → consent;
 /// * signed in but on splash, sign-in, or a gate that no longer applies →
 ///   [home];
@@ -39,6 +41,7 @@ String? sessionRedirect({
   required String path,
   String home = ZinweRoutes.home,
   bool consentNeeded = false,
+  bool consentChecked = true,
   bool updateRequired = false,
 }) {
   if (updateRequired) {
@@ -49,6 +52,9 @@ String? sessionRedirect({
     return path == ZinweRoutes.splash ? null : ZinweRoutes.splash;
   }
   if (value is SessionSignedIn) {
+    if (!consentChecked && !consentNeeded) {
+      return path == ZinweRoutes.splash ? null : ZinweRoutes.splash;
+    }
     if (consentNeeded) {
       return path == ZinweRoutes.consent ? null : ZinweRoutes.consent;
     }
@@ -95,13 +101,13 @@ GoRouter createZinweRouter(
   );
   // The gates only apply when the app has their screens.
   final consent = ValueNotifier<bool>(false);
+  final consentChecked = ValueNotifier<bool>(true);
   final update = ValueNotifier<bool>(false);
   if (consentBuilder != null) {
-    ref.listen<ConsentGateState>(
-      consentGateProvider,
-      (_, next) => consent.value = next.needed,
-      fireImmediately: true,
-    );
+    ref.listen<ConsentGateState>(consentGateProvider, (_, next) {
+      consent.value = next.needed;
+      consentChecked.value = next.checked;
+    }, fireImmediately: true);
   }
   if (updateBuilder != null) {
     ref.listen<VersionGateState>(
@@ -110,7 +116,7 @@ GoRouter createZinweRouter(
       fireImmediately: true,
     );
   }
-  final refresh = Listenable.merge([session, consent, update]);
+  final refresh = Listenable.merge([session, consent, consentChecked, update]);
 
   final router = GoRouter(
     initialLocation: ZinweRoutes.splash,
@@ -121,6 +127,7 @@ GoRouter createZinweRouter(
       path: state.matchedLocation,
       home: home,
       consentNeeded: consent.value,
+      consentChecked: consentChecked.value,
       updateRequired: update.value,
     ),
     routes: [
@@ -137,6 +144,7 @@ GoRouter createZinweRouter(
     router.dispose();
     session.dispose();
     consent.dispose();
+    consentChecked.dispose();
     update.dispose();
   });
   return router;

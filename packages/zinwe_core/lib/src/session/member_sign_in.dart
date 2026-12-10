@@ -67,6 +67,11 @@ final class SignInFlow {
   );
 }
 
+/// Shown when something on the phone itself failed (secure storage), not
+/// the server.
+const String phoneTroubleMessage =
+    'Something went wrong on this phone. Try again.';
+
 /// Default wait before "Send a new code" when the server names none.
 const Duration resendWait = Duration(seconds: 60);
 
@@ -177,6 +182,8 @@ class MemberSignIn extends Notifier<SignInFlow> {
       } else {
         state = state.copyWith(busy: false, error: _message(e));
       }
+    } on Object {
+      _phoneTrouble();
     }
   }
 
@@ -204,7 +211,18 @@ class MemberSignIn extends Notifier<SignInFlow> {
       } else {
         state = state.copyWith(busy: false, error: _message(e));
       }
+    } on Object {
+      _phoneTrouble();
     }
+  }
+
+  /// Secure storage failed (reading device details / the install id, or
+  /// saving the token): never leave the step spinning. The device details
+  /// are read again on the next try.
+  void _phoneTrouble() {
+    if (!ref.mounted) return;
+    ref.invalidate(clientInfoProvider);
+    state = state.copyWith(busy: false, error: phoneTroubleMessage);
   }
 
   /// "Change email" / "Use another email": back to step 1.

@@ -104,6 +104,146 @@ void main() {
       expect(gate.version, '2027-01-05');
     });
 
+    // Review a1a #1: the notice changes mid-session. Sign-in / the opening
+    // check stored version A; the server now wants B. The 403 reads `me`
+    // again, so the first "I agree" sends B.
+    test(
+      'a notice that changes mid-session is accepted on the first tap',
+      () async {
+        final adapter = ScriptAdapter()
+          ..on(
+            'GET',
+            '/api/member/me/',
+            200,
+            meJson(needs: false, version: '2026-10-22'),
+          )
+          ..on('GET', '/api/member/chat/', 403, {'code': 'consent_required'})
+          ..on('GET', '/api/member/chat/', 403, {'code': 'consent_required'})
+          ..on(
+            'GET',
+            '/api/member/me/',
+            200,
+            meJson(needs: true, version: '2027-01-05'),
+          )
+          ..on('POST', '/api/member/consent/', 200, {
+            'consent': {
+              'version': '2027-01-05',
+              'current_version': '2027-01-05',
+              'needs_acceptance': false,
+            },
+          });
+        final c = makeContainer(
+          tokens: MemoryTokenStore('zm_1'),
+          adapter: adapter,
+        );
+        c.listen(consentGateProvider, (_, _) {});
+        await c.read(sessionControllerProvider.future);
+        await pumpEventQueue();
+        expect(c.read(consentGateProvider).version, '2026-10-22');
+        expect(c.read(consentGateProvider).needed, isFalse);
+        // Two refusals at once share one `me` call.
+        await Future.wait([
+          expectLater(
+            c.read(memberChatApiProvider).conversations(),
+            throwsA(isA<ConsentRequiredError>()),
+          ),
+          expectLater(
+            c.read(memberChatApiProvider).conversations(),
+            throwsA(isA<ConsentRequiredError>()),
+          ),
+        ]);
+        await pumpEventQueue();
+        expect(adapter.sent('GET', '/api/member/me/'), hasLength(2));
+        expect(c.read(consentGateProvider).needed, isTrue);
+        expect(c.read(consentGateProvider).version, '2027-01-05');
+        expect(await c.read(consentGateProvider.notifier).accept(), isTrue);
+        expect(adapter.sent('POST', '/api/member/consent/').single.data, {
+          'version': '2027-01-05',
+        });
+        expect(c.read(consentGateProvider).needed, isFalse);
+      },
+    );
+
+    test('a 403 right after sign-in also reads the new version', () async {
+      final adapter = ScriptAdapter()
+        ..on('GET', '/api/member/chat/', 403, {'code': 'consent_required'})
+        ..on(
+          'GET',
+          '/api/member/me/',
+          200,
+          meJson(needs: true, version: '2027-01-05'),
+        );
+      final c = makeContainer(tokens: MemoryTokenStore(), adapter: adapter);
+      c.listen(consentGateProvider, (_, _) {});
+      await c.read(sessionControllerProvider.future);
+      c
+          .read(consentGateProvider.notifier)
+          .fromSignIn(
+            const Consent(needsAcceptance: false, currentVersion: '2026-10-22'),
+          );
+      await c.read(sessionControllerProvider.notifier).signIn('zm_1');
+      await expectLater(
+        c.read(memberChatApiProvider).conversations(),
+        throwsA(isA<ConsentRequiredError>()),
+      );
+      await pumpEventQueue();
+      expect(c.read(consentGateProvider).version, '2027-01-05');
+    });
+
+    // Review a1a #16: a cold start holds splash (and live) until the first
+    // notice check answers, fails, or the wait runs out.
+    test('opening signed in: unchecked until me answers; signed out and '
+        'sign-in are checked', () async {
+      final adapter = ScriptAdapter()
+        ..on('GET', '/api/member/me/', 200, meJson(needs: false));
+      final c = makeContainer(
+        tokens: MemoryTokenStore('zm_1'),
+        adapter: adapter,
+      );
+      c.listen(consentGateProvider, (_, _) {});
+      expect(c.read(consentGateProvider).checked, isFalse);
+      await c.read(sessionControllerProvider.future);
+      await pumpEventQueue();
+      expect(c.read(consentGateProvider).checked, isTrue);
+      expect(c.read(consentGateProvider).needed, isFalse);
+
+      // Offline at open: checked once the call fails.
+      final offline = makeContainer(
+        tokens: MemoryTokenStore('zm_1'),
+        adapter: StubAdapter(503),
+      );
+      offline.listen(consentGateProvider, (_, _) {});
+      await offline.read(sessionControllerProvider.future);
+      await pumpEventQueue();
+      expect(offline.read(consentGateProvider).checked, isTrue);
+
+      // Sign-in answers the question itself.
+      final fresh = makeContainer(tokens: MemoryTokenStore());
+      fresh.listen(consentGateProvider, (_, _) {});
+      await fresh.read(sessionControllerProvider.future);
+      fresh
+          .read(consentGateProvider.notifier)
+          .fromSignIn(const Consent(needsAcceptance: false));
+      expect(fresh.read(consentGateProvider).checked, isTrue);
+    });
+
+    test(
+      'a me check that never answers stops holding after the wait',
+      () async {
+        final c = makeContainer(
+          tokens: MemoryTokenStore('zm_1'),
+          adapter: HangingAdapter(),
+          consentWait: const Duration(milliseconds: 30),
+        );
+        c.listen(consentGateProvider, (_, _) {});
+        await c.read(sessionControllerProvider.future);
+        await pumpEventQueue();
+        expect(c.read(consentGateProvider).checked, isFalse);
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(c.read(consentGateProvider).checked, isTrue);
+      },
+    );
+
     test('signing out clears the gate; the business app has none', () async {
       final c = makeContainer(tokens: MemoryTokenStore('zm_1'));
       c.listen(consentGateProvider, (_, _) {});

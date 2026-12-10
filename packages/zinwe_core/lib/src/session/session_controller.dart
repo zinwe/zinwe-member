@@ -75,12 +75,20 @@ class SessionController extends AsyncNotifier<SessionState> {
 
   void _onServerSignedOut(SignedOutSignal signal) {
     if (_signingOut) return;
-    unawaited(_endLocally(signal.code));
+    // A 401 with no code still ended the session on the server's side.
+    unawaited(
+      _endLocally(signal.code ?? 'signed_out_by_server', signal.detail),
+    );
   }
 
-  Future<void> _endLocally(String? reason) async {
-    await ref.read(tokenStoreProvider).clear();
+  Future<void> _endLocally(String? reason, [String? detail]) async {
+    if (state.value is SessionSignedOut) return;
+    try {
+      await ref.read(tokenStoreProvider).clear();
+    } on Object {
+      // Storage blocked: the phone still treats the session as ended.
+    }
     if (!ref.mounted) return;
-    state = AsyncData(SessionSignedOut(reason: reason));
+    state = AsyncData(SessionSignedOut(reason: reason, detail: detail));
   }
 }

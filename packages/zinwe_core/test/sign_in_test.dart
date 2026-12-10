@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_core/zinwe_core.dart';
 
 import 'support/harness.dart';
+import 'support/storage_fakes.dart';
 
 const _code = '/api/member/auth/code/';
 const _verify = '/api/member/auth/verify/';
@@ -185,5 +186,87 @@ void main() {
     );
     flow.changeEmail();
     expect(c.read(memberSignInProvider).step, SignInStep.email);
+  });
+
+  // Review a1a #3 / #12: a secure-storage failure never leaves the step
+  // spinning, and the next try works once storage does.
+  group('phone storage failures', () {
+    test(
+      'install id storage blocked → an in-memory id, sign-in goes on',
+      () async {
+        final store = FlakyKeyValueStore()..failReads = true;
+        final adapter = ScriptAdapter()
+          ..on('POST', _code, 200, {'detail': 'sent'})
+          ..on('POST', _verify, 200, signedInJson());
+        final tokens = MemoryTokenStore();
+        final c = makeContainer(tokens: tokens, adapter: adapter, store: store);
+        await c.read(sessionControllerProvider.future);
+        final flow = c.read(memberSignInProvider.notifier);
+        await flow.sendCode('karan@acme.in');
+        await flow.verify('482913');
+        expect(c.read(memberSignInProvider).busy, isFalse);
+        expect(await tokens.read(), 'zm_new');
+        final body = adapter.sent('POST', _verify).single.data as Map;
+        expect((body['client'] as Map)['install_id'], isA<String>());
+      },
+    );
+
+    test('device details that throw → a plain error, not busy; a retry '
+        'reads them again', () async {
+      final reader = FlakyDeviceReader()..fail = true;
+      final adapter = ScriptAdapter()
+        ..on('POST', _code, 200, {'detail': 'sent'})
+        ..on('POST', _verify, 200, signedInJson());
+      final tokens = MemoryTokenStore();
+      final c = makeContainer(
+        tokens: tokens,
+        adapter: adapter,
+        deviceReader: reader,
+      );
+      await c.read(sessionControllerProvider.future);
+      final flow = c.read(memberSignInProvider.notifier);
+      await flow.sendCode('karan@acme.in');
+      await flow.verify('482913');
+      var s = c.read(memberSignInProvider);
+      expect(s.busy, isFalse);
+      expect(s.step, SignInStep.code);
+      expect(s.error, phoneTroubleMessage);
+      expect(adapter.sent('POST', _verify), isEmpty);
+
+      reader.fail = false;
+      await flow.verify('482913');
+      s = c.read(memberSignInProvider);
+      expect(s.busy, isFalse);
+      expect(await tokens.read(), 'zm_new');
+    });
+
+    test(
+      'the token cannot be saved → a plain error, not busy, signed out',
+      () async {
+        final adapter = ScriptAdapter()
+          ..on('POST', _code, 200, {'detail': 'sent'})
+          ..on('POST', _verify, 200, {
+            'choose': [
+              {'member_id': 34, 'company': 'Kitecrest Digital'},
+            ],
+            'pick_token': 'pk_1',
+          })
+          ..on('POST', _select, 200, signedInJson());
+        final tokens = FailingTokenStore();
+        final c = makeContainer(tokens: tokens, adapter: adapter);
+        await c.read(sessionControllerProvider.future);
+        final flow = c.read(memberSignInProvider.notifier);
+        await flow.sendCode('karan@acme.in');
+        await flow.verify('482913');
+        await flow.pick(34);
+        final s = c.read(memberSignInProvider);
+        expect(s.busy, isFalse);
+        expect(s.error, phoneTroubleMessage);
+        expect(
+          c.read(sessionControllerProvider).value,
+          isA<SessionSignedOut>(),
+        );
+      },
+    );
   });
 }

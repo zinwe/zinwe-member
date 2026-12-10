@@ -92,7 +92,16 @@ void main() {
     expect(await tokens.read(), isNull);
     expect(
       container.read(sessionControllerProvider).value,
-      const SessionSignedOut(reason: 'app_access_off'),
+      const SessionSignedOut(
+        reason: 'app_access_off',
+        detail: 'Your access to the app is off.',
+      ),
+    );
+    // The sign-in screen's line: the server's own words win.
+    expect(
+      (container.read(sessionControllerProvider).value! as SessionSignedOut)
+          .message,
+      'Your access to the app is off.',
     );
   });
 

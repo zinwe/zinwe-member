@@ -62,13 +62,30 @@ final class InstallId {
   final Random _random;
   Future<String>? _value;
 
+  /// Used while secure storage is blocked, so this run keeps one id.
+  String? _fallback;
+
+  /// Never throws: when storage is blocked this run uses an in-memory id
+  /// and the next call tries storage again.
   Future<String> get() => _value ??= _load();
 
   Future<String> _load() async {
-    final saved = await _store.read(key);
+    final String? saved;
+    try {
+      saved = await _store.read(key);
+    } on Object {
+      // Don't overwrite an id that may be there: try again next time.
+      _value = null;
+      return _fallback ??= uuidV4(_random);
+    }
     if (saved != null && _uuid.hasMatch(saved)) return saved;
-    final made = uuidV4(_random);
-    await _store.write(key, made);
+    final made = _fallback ?? uuidV4(_random);
+    try {
+      await _store.write(key, made);
+    } on Object {
+      _value = null;
+      _fallback = made;
+    }
     return made;
   }
 

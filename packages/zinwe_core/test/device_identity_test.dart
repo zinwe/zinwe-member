@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_core/zinwe_core.dart';
 
 import 'support/harness.dart';
+import 'support/storage_fakes.dart';
 
 void main() {
   test('device names read like the sessions list (L42)', () {
@@ -70,4 +71,26 @@ void main() {
       expect(store.values.containsKey('c'), isFalse);
     },
   );
+
+  // Review a1a #3: a blocked Keystore never fails the install id for good.
+  test('install id with storage blocked: one in-memory id this run, and '
+      'storage is tried again', () async {
+    final store = FlakyKeyValueStore()..failReads = true;
+    final id = InstallId(store, key: 'k');
+    final a = await id.get();
+    final b = await id.get();
+    expect(a, b);
+    expect(store.reads, 2, reason: 'a failed read is not cached');
+    store.failReads = false;
+    expect(await id.get(), a, reason: 'the same id is saved once it can be');
+    expect(store.values['k'], a);
+    expect(await InstallId(store, key: 'k').get(), a);
+
+    final writes = FlakyKeyValueStore()..failWrites = true;
+    final w = InstallId(writes, key: 'k');
+    final first = await w.get();
+    writes.failWrites = false;
+    expect(await w.get(), first);
+    expect(writes.values['k'], first);
+  });
 }
