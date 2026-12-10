@@ -4,6 +4,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_core/testing.dart';
 import 'package:zinwe_core/zinwe_core.dart';
 
@@ -24,6 +25,8 @@ Future<(ProviderContainer, FakeLiveServer, MemoryTokenStore)> boot({
   );
   c.listen(liveRuntimeProvider, (_, _) {});
   await c.read(sessionControllerProvider.future);
+  // The opening notice check answers before the channel starts.
+  await pumpEventQueue();
   await settle();
   return (c, server, tokens);
 }
@@ -100,6 +103,7 @@ void main() {
       ..listen(liveRuntimeProvider, (_, _) {})
       ..listen(consentGateProvider, (_, _) {});
     await c.read(sessionControllerProvider.future);
+    await pumpEventQueue();
     await settle();
     await settle();
     expect(c.read(consentGateProvider).needed, isTrue);
@@ -122,6 +126,7 @@ void main() {
     );
     c.listen(liveRuntimeProvider, (_, _) {});
     await c.read(sessionControllerProvider.future);
+    await pumpEventQueue();
     await settle();
     await settle();
     expect(
@@ -154,4 +159,90 @@ void main() {
     expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
     expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isFalse);
   });
+
+  // Review a1a #10: pause + resume inside a 429 hold sends no ticket.
+  test(
+    'ticket 429 retry_after 30, pause, resume → no ticket before 30 s',
+    () async {
+      final server = FakeLiveServer()
+        ..ticketQueue.add(const HttpFail(429, {'retry_after': 30}));
+      final c = makeContainer(
+        tokens: MemoryTokenStore('zm_1'),
+        adapter: ScriptAdapter(),
+        liveDeps: server.deps(),
+      );
+      c.listen(liveRuntimeProvider, (_, _) {});
+      await c.read(sessionControllerProvider.future);
+      await pumpEventQueue();
+      await settle();
+      expect(server.ticketCalls, 1);
+      expect(c.read(liveRuntimeProvider).phase, LivePhase.waiting);
+      final runtime = c.read(liveRuntimeProvider.notifier);
+      server.clock.advance(5000);
+      runtime.paused();
+      await settle();
+      expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
+      server.clock.advance(5000);
+      runtime.resumed();
+      await settle();
+      expect(server.ticketCalls, 1, reason: 'still inside the 30 s hold');
+      server.clock.advance(19000);
+      await settle();
+      expect(server.ticketCalls, 1);
+      server.clock.advance(2000);
+      await settle();
+      await settle();
+      expect(server.ticketCalls, 2);
+      expect(c.read(liveRuntimeProvider).phase, LivePhase.synced);
+    },
+  );
+
+  test('signing out forgets a hold: the next sign-in asks at once', () async {
+    final server = FakeLiveServer()
+      ..ticketQueue.add(const HttpFail(429, {'retry_after': 30}));
+    final tokens = MemoryTokenStore('zm_1');
+    final c = makeContainer(
+      tokens: tokens,
+      adapter: ScriptAdapter(),
+      liveDeps: server.deps(),
+    );
+    c.listen(liveRuntimeProvider, (_, _) {});
+    await c.read(sessionControllerProvider.future);
+    await pumpEventQueue();
+    await settle();
+    await settle();
+    expect(server.ticketCalls, 1);
+    await c.read(sessionControllerProvider.notifier).signOut();
+    await settle();
+    c
+        .read(consentGateProvider.notifier)
+        .fromSignIn(const Consent(needsAcceptance: false));
+    await c.read(sessionControllerProvider.notifier).signIn('zm_2');
+    await settle();
+    await settle();
+    expect(server.ticketCalls, 2);
+  });
+
+  // Review a1a #16: on a cold start the channel waits for the notice check.
+  test(
+    'cold start: no ticket until the opening notice check answers',
+    () async {
+      final server = FakeLiveServer();
+      final c = makeContainer(
+        tokens: MemoryTokenStore('zm_1'),
+        adapter: HangingAdapter(),
+        liveDeps: server.deps(),
+        consentWait: const Duration(milliseconds: 30),
+      );
+      c.listen(liveRuntimeProvider, (_, _) {});
+      await c.read(sessionControllerProvider.future);
+      await settle();
+      await settle();
+      expect(server.ticketCalls, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await settle();
+      await settle();
+      expect(server.ticketCalls, 1);
+    },
+  );
 }

@@ -10,13 +10,13 @@ import 'package:zinwe_core/zinwe_core.dart';
 
 import '../support/harness.dart';
 
-(IoLiveDeps, ScriptAdapter) deps({SocketConnector? connect}) {
+(IoLiveDeps, ScriptAdapter) deps({SocketConnector? connect, Uri? apiBase}) {
   final adapter = ScriptAdapter();
   final c = makeContainer(tokens: MemoryTokenStore('zm_1'), adapter: adapter);
   return (
     IoLiveDeps(
       api: c.read(liveApiProvider),
-      apiBase: Uri.parse('https://dev.backend.zinwe.io'),
+      apiBase: apiBase ?? Uri.parse('https://dev.backend.zinwe.io'),
       appHeader: 'zinwe/1.7.0 (android; 42)',
       connect: connect,
     ),
@@ -81,7 +81,9 @@ void main() {
         'reason': 'plan',
       })
       ..on('POST', '/api/live/ticket/', 403, {'code': 'consent_required'})
-      ..on('GET', 'https://fake.test/live/poll', 200, {'events': <Object?>[]});
+      ..on('GET', 'https://dev.backend.zinwe.io/live/poll', 200, {
+        'events': <Object?>[],
+      });
     final ok = await d.requestTicket() as HttpOk;
     expect(ok.body, {'enabled': false, 'reason': 'plan'});
     expect(adapter.requests.first.data, {'client': 'android'});
@@ -91,7 +93,7 @@ void main() {
     final config = await d.requestConfig() as HttpFail;
     expect(config.status, 404);
     final polled = await d.poll(
-      'https://fake.test/live/poll',
+      'https://dev.backend.zinwe.io/live/poll',
       'tk9',
       '10240',
       LiveAbort(),
@@ -132,7 +134,8 @@ void main() {
           ..close(4409, 'replaced');
       });
     });
-    final (d, _) = deps();
+    // A local http API (dev flavour override) may use ws://.
+    final (d, _) = deps(apiBase: Uri.parse('http://127.0.0.1:${server.port}'));
     final opened = Completer<void>();
     final messages = <String>[];
     final closed = Completer<int>();
@@ -149,5 +152,112 @@ void main() {
     expect(await closed.future, 4409);
     expect(messages, ['{"t":"ready","echo":{"op":"auth"}}']);
     expect(appHeader, 'zinwe/1.7.0 (android; 42)');
+  });
+
+  // Review a1a #9: tickets never travel in clear text or to another host.
+  group('TLS only over an https API', () {
+    final api = Uri.parse('https://dev.backend.zinwe.io');
+    test('which live URLs pass', () {
+      bool ws(String u) => isSafeLiveUrl(u, api, socket: true);
+      bool poll(String u) => isSafeLiveUrl(u, api, socket: false);
+      expect(ws('wss://dev.backend.zinwe.io/live/ws'), isTrue);
+      expect(ws('https://dev.backend.zinwe.io/live/ws'), isTrue);
+      expect(ws('/live/ws'), isTrue);
+      expect(ws('wss://DEV.backend.zinwe.io:443/live/ws'), isTrue);
+      expect(ws('ws://dev.backend.zinwe.io/live/ws'), isFalse);
+      expect(ws('http://dev.backend.zinwe.io/live/ws'), isFalse);
+      expect(ws('wss://evil.example/live/ws'), isFalse);
+      expect(ws('wss://dev.backend.zinwe.io:8443/live/ws'), isFalse);
+      expect(ws('//evil.example/live/ws'), isFalse);
+      expect(ws(''), isFalse);
+      expect(poll('https://dev.backend.zinwe.io/live/poll'), isTrue);
+      expect(poll('/live/poll'), isTrue);
+      expect(poll('http://dev.backend.zinwe.io/live/poll'), isFalse);
+      expect(poll('wss://dev.backend.zinwe.io/live/poll'), isFalse);
+      final local = Uri.parse('http://10.0.2.2:8000');
+      expect(
+        isSafeLiveUrl('ws://10.0.2.2:8000/live/ws', local, socket: true),
+        isTrue,
+      );
+      expect(
+        isSafeLiveUrl('http://10.0.2.2:8000/live/poll', local, socket: false),
+        isTrue,
+      );
+    });
+
+    test('a ticket with ws:// or http:// URLs reads as a bad answer; the '
+        'machine never opens them', () async {
+      final (d, adapter) = deps();
+      adapter
+        ..on('POST', '/api/live/ticket/', 200, {
+          'enabled': true,
+          'transport': 'ws',
+          'ticket': 'tk',
+          'ws_url': 'ws://dev.backend.zinwe.io/live/ws',
+          'poll_url': 'http://dev.backend.zinwe.io/live/poll',
+          'head': '1',
+          'subject': 'm1',
+        })
+        ..on('POST', '/api/live/ticket/', 200, {
+          'enabled': true,
+          'transport': 'ws',
+          'ticket': 'tk',
+          'ws_url': 'wss://dev.backend.zinwe.io/live/ws',
+          'poll_url': 'http://dev.backend.zinwe.io/live/poll',
+          'head': '1',
+          'subject': 'm1',
+        });
+      final bad = await d.requestTicket() as HttpOk;
+      expect(readTicket(bad.body, LiveMode.ws), isNull);
+      expect(readTicket(bad.body, LiveMode.poll), isNull);
+      // A safe socket URL still works; the unsafe poll URL is gone.
+      final half = await d.requestTicket() as HttpOk;
+      expect(readTicket(half.body, LiveMode.ws)?.wsUrl, contains('wss://'));
+      expect(readTicket(half.body, LiveMode.poll), isNull);
+
+      final r = step(
+        LiveState(const LiveClientInfo(app: 'android', version: '1')),
+        const StartInput(),
+        const StepContext(now: 0, rand: 0.5),
+      );
+      final t = r.effects.whereType<FetchTicketEffect>().single;
+      final after = step(
+        r.state,
+        TicketResultInput(t.gen, bad),
+        const StepContext(now: 0, rand: 0.5),
+      );
+      expect(after.state.reason, 'ticket_bad_answer');
+      expect(after.effects.whereType<OpenSocketEffect>(), isEmpty);
+    });
+
+    test('poll and socket refuse an unsafe URL without a request', () async {
+      final (d, adapter) = deps();
+      final polled = await d.poll(
+        'http://dev.backend.zinwe.io/live/poll',
+        'tk',
+        null,
+        LiveAbort(),
+      );
+      expect((polled as HttpFail).status, 0);
+      expect(adapter.requests, isEmpty);
+      var connects = 0;
+      final (d2, _) = deps(
+        connect: (_, _) async {
+          connects++;
+          throw const SocketException('no');
+        },
+      );
+      final closed = Completer<int>();
+      d2.openSocket(
+        'ws://dev.backend.zinwe.io/live/ws',
+        LiveSocketHandlers(
+          onOpen: () => fail('no open'),
+          onMessage: (_) {},
+          onClose: closed.complete,
+        ),
+      );
+      expect(await closed.future, 1006);
+      expect(connects, 0);
+    });
   });
 }

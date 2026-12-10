@@ -195,6 +195,15 @@ final class LiveState {
   /// Local time before which `visible` / `wake` may not take a ticket early.
   int holdUntil = 0;
 
+  /// Local time the waiting phase takes its next ticket (0 = none). Kept
+  /// across a pause (`StopInput` without `forget`), so a resume continues
+  /// the wait instead of asking at once.
+  int retryAt = 0;
+
+  /// Local time of the next config recheck while live is off (0 = none).
+  /// Kept across a pause like [retryAt].
+  int offUntil = 0;
+
   /// Polling because the ticket said `transport: poll`.
   bool pollByServer = false;
 
@@ -229,6 +238,8 @@ final class LiveState {
     ..downSince = downSince
     ..typingAt = typingAt
     ..holdUntil = holdUntil
+    ..retryAt = retryAt
+    ..offUntil = offUntil
     ..pollByServer = pollByServer;
 }
 
@@ -240,13 +251,21 @@ sealed class LiveInput {
 }
 
 /// Begin. [stored] = the cursor kept from the last run, if any.
+/// Starts the channel. After a pause (`StopInput` without `forget`) a
+/// rate-limit hold, a backoff wait or live-off's recheck still pending
+/// carries on instead of taking a ticket at once (core §3.10, §3.12).
 final class StartInput extends LiveInput {
   const StartInput([this.stored]);
   final StoredCursor? stored;
 }
 
+/// Stops the channel. [forget] also drops the waits a later start would
+/// honour (rate-limit hold, backoff step, live-off recheck): for sign-out,
+/// where the next start is someone's fresh session.
 final class StopInput extends LiveInput {
-  const StopInput();
+  const StopInput({this.forget = false});
+
+  final bool forget;
 }
 
 final class TicketResultInput extends LiveInput {
@@ -674,6 +693,8 @@ void _dropPoll(_Draft d) {
 void _beginTicket(_Draft d) {
   d.clear([LiveTimer.retry, LiveTimer.recheck]);
   d.s
+    ..retryAt = 0
+    ..offUntil = 0
     ..phase = LivePhase.ticketing
     ..ticketGen = d.nextGen();
   d.fx.add(FetchTicketEffect(d.s.ticketGen));
@@ -684,7 +705,9 @@ void _waitThenTicket(_Draft d, num ms) {
     _beginTicket(d);
     return;
   }
-  d.s.phase = LivePhase.waiting;
+  d.s
+    ..phase = LivePhase.waiting
+    ..retryAt = d.ctx.now + ms.round();
   d.timer(LiveTimer.retry, ms);
 }
 
@@ -710,9 +733,16 @@ void _goOff(_Draft d, String reason, num recheck) {
   _resetLadder(d);
   d.s
     ..phase = LivePhase.off
-    ..reason = reason;
+    ..reason = reason
+    ..retryAt = 0;
   d.clear([LiveTimer.retry]);
-  d.timer(LiveTimer.recheck, recheck);
+  _recheckIn(d, recheck);
+}
+
+/// Arms live-off's config recheck and remembers when it is due.
+void _recheckIn(_Draft d, num ms) {
+  d.s.offUntil = d.ctx.now + ms.round();
+  d.timer(LiveTimer.recheck, ms);
 }
 
 void _terminal(_Draft d, LivePhase phase, String? reason, LiveNote n) {
@@ -723,7 +753,9 @@ void _terminal(_Draft d, LivePhase phase, String? reason, LiveNote n) {
   d.clear(LiveTimer.values);
   d.s
     ..phase = phase
-    ..reason = reason;
+    ..reason = reason
+    ..retryAt = 0
+    ..offUntil = 0;
   d.note(n);
 }
 
@@ -1088,7 +1120,7 @@ void _onConfig(_Draft d, HttpResult result) {
   final reason = _nonEmpty(_field(body, 'reason'));
   if (reason != null) d.s.reason = reason;
   final recheckS = _positive(_field(body, 'recheck_s'));
-  d.timer(LiveTimer.recheck, recheckS != null ? recheckS * 1000 : recheckMs);
+  _recheckIn(d, recheckS != null ? recheckS * 1000 : recheckMs);
 }
 
 Map<Object?, Object?>? _parseFrame(String data) {
@@ -1349,13 +1381,34 @@ StepResult step(LiveState state, LiveInput input, StepContext ctx) {
           ..subject = stored.subject
           ..cursor = stored.cursor;
       }
-      s
-        ..attempt = 0
-        ..ticketFailures = 0
-        ..reason = null;
+      if (s.phase.isTerminal) {
+        // A new session or an accepted notice: nothing to carry on.
+        s
+          ..attempt = 0
+          ..ticketFailures = 0
+          ..holdUntil = 0
+          ..retryAt = 0
+          ..offUntil = 0;
+      }
+      // After a pause: live-off keeps its recheck time, and a rate-limit
+      // hold or backoff wait keeps its deadline; the backoff step goes on
+      // (a fresh client has attempt 0 anyway).
+      if (s.offUntil > ctx.now) {
+        s.phase = LivePhase.off;
+        _recheckIn(d, s.offUntil - ctx.now);
+        break;
+      }
+      final waitMs = math.max(s.holdUntil, s.retryAt) - ctx.now;
+      if (waitMs > 0) {
+        _waitThenTicket(d, waitMs);
+        break;
+      }
+      s.reason = null;
       _beginTicket(d);
 
-    case StopInput():
+    case StopInput(:final forget):
+      final wasOff = s.phase == LivePhase.off;
+      final wasWaiting = s.phase == LivePhase.waiting;
       _dropSocket(d, 1000, 'stop');
       _dropPoll(d);
       d.clear(LiveTimer.values);
@@ -1366,8 +1419,18 @@ StepResult step(LiveState state, LiveInput input, StepContext ctx) {
         ..downSince = null
         ..ticketGen = 0
         ..configGen = 0
-        ..holdUntil = 0
         ..typingAt = const {};
+      if (!wasOff) s.offUntil = 0;
+      if (!wasWaiting) s.retryAt = 0;
+      if (forget) {
+        s
+          ..attempt = 0
+          ..ticketFailures = 0
+          ..holdUntil = 0
+          ..retryAt = 0
+          ..offUntil = 0
+          ..reason = null;
+      }
 
     case TicketResultInput(:final gen, :final result):
       if (s.phase != LivePhase.ticketing || gen != s.ticketGen) break;
@@ -1474,7 +1537,7 @@ StepResult step(LiveState state, LiveInput input, StepContext ctx) {
         break;
       }
       if (s.phase == LivePhase.off) {
-        d.timer(LiveTimer.recheck, recheckMs);
+        _recheckIn(d, recheckMs);
         break;
       }
       _dropSocket(d, 1000, 'fault');

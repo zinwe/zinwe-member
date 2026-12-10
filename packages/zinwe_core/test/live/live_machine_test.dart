@@ -672,6 +672,129 @@ void main() {
     );
   });
 
+  // Review a1a #10: a pause (stop) and resume (start) must not turn a
+  // rate-limit hold, a 4429 hold, the backoff step or live-off's recheck
+  // into a ticket at every foreground.
+  group('pause and resume keep the waits', () {
+    test('ticket 429 retry_after 30 → stop → start at +5 s waits the rest', () {
+      final limited = afterTicket(
+        const HttpFail(429, {'retry_after': 30}),
+        now: 1000,
+      );
+      final stopped = run(limited.state, const StopInput(), 2000);
+      expect(stopped.state.phase, LivePhase.idle);
+      final started = run(stopped.state, const StartInput(), 6000);
+      expect(effectOf<FetchTicketEffect>(started.effects), isNull);
+      expect(started.state.phase, LivePhase.waiting);
+      expect(timerOf(started.effects, LiveTimer.retry), 25000);
+      // Foreground (visible) inside the hold still waits.
+      expect(
+        effectOf<FetchTicketEffect>(
+          run(started.state, const VisibleInput(), 7000).effects,
+        ),
+        isNull,
+      );
+      final due = run(started.state, const TimerInput(LiveTimer.retry), 31000);
+      expect(effectOf<FetchTicketEffect>(due.effects), isNotNull);
+      // After the hold, a start asks at once.
+      final late = run(
+        run(limited.state, const StopInput(), 2000).state,
+        const StartInput(),
+        40000,
+      );
+      expect(effectOf<FetchTicketEffect>(late.effects), isNotNull);
+    });
+
+    test('close 4429 → stop → start keeps the 30 s hold', () {
+      final s = connect(LiveState(client));
+      final tooMany = run(s, SocketCloseInput(s.sockGen, 4429));
+      final again = run(
+        run(tooMany.state, const StopInput(), 1000).state,
+        const StartInput(),
+        10000,
+      );
+      expect(effectOf<FetchTicketEffect>(again.effects), isNull);
+      expect(again.state.phase, LivePhase.waiting);
+      expect(timerOf(again.effects, LiveTimer.retry), greaterThan(15000));
+    });
+
+    test('backoff step goes on across a pause', () {
+      final s = connect(LiveState(client));
+      var r = run(s, SocketCloseInput(s.sockGen, 1006));
+      expect(r.state.attempt, 1);
+      final waitMs = timerOf(r.effects, LiveTimer.retry)!;
+      r = run(
+        run(r.state, const StopInput(), 100).state,
+        const StartInput(),
+        200,
+      );
+      expect(r.state.phase, LivePhase.waiting);
+      expect(timerOf(r.effects, LiveTimer.retry), waitMs - 200);
+      expect(r.state.attempt, 1);
+      // Foreground cuts an ordinary backoff short (core §3.10), but the
+      // ladder keeps its place.
+      r = run(r.state, const VisibleInput(), 300);
+      final t = effectOf<FetchTicketEffect>(r.effects)!;
+      r = run(r.state, TicketResultInput(t.gen, const HttpFail(0)), 300);
+      expect(r.state.attempt, 2);
+    });
+
+    test('live off (4403 / enabled false) → stop → start keeps the 15 min '
+        'recheck', () {
+      final off = afterTicket(
+        const HttpOk({'enabled': false, 'reason': 'company_off'}),
+      );
+      expect(off.state.phase, LivePhase.off);
+      final again = run(
+        run(off.state, const StopInput(), 60000).state,
+        const StartInput(),
+        120000,
+      );
+      expect(effectOf<FetchTicketEffect>(again.effects), isNull);
+      expect(again.state.phase, LivePhase.off);
+      expect(again.state.reason, 'company_off');
+      expect(timerOf(again.effects, LiveTimer.recheck), recheckMs - 120000);
+      final s = connect(LiveState(client));
+      final closed = run(s, SocketCloseInput(s.sockGen, 4403));
+      final back = run(
+        run(closed.state, const StopInput(), 10).state,
+        const StartInput(),
+        20,
+      );
+      expect(back.state.phase, LivePhase.off);
+      expect(effectOf<FetchTicketEffect>(back.effects), isNull);
+    });
+
+    test('stop(forget) (sign-out) and terminal phases start fresh', () {
+      final limited = afterTicket(
+        const HttpFail(429, {'retry_after': 30}),
+        now: 1000,
+      );
+      final forgot = run(
+        run(limited.state, const StopInput(forget: true), 2000).state,
+        const StartInput(),
+        3000,
+      );
+      expect(effectOf<FetchTicketEffect>(forgot.effects), isNotNull);
+      expect(forgot.state.attempt, 0);
+      final off = afterTicket(
+        const HttpOk({'enabled': false, 'reason': 'company_off'}),
+      );
+      final fresh = run(
+        run(off.state, const StopInput(forget: true), 10).state,
+        const StartInput(),
+        20,
+      );
+      expect(effectOf<FetchTicketEffect>(fresh.effects), isNotNull);
+      final signedOut = afterTicket(
+        const HttpFail(401, {'code': 'session_revoked'}),
+      );
+      expect(signedOut.state.phase, LivePhase.signedOut);
+      final restart = run(signedOut.state, const StartInput(), 30);
+      expect(effectOf<FetchTicketEffect>(restart.effects), isNotNull);
+    });
+  });
+
   test('stop forgets a server-directed long-poll and its timer', () {
     final r = afterTicket(on({'transport': 'poll'}));
     final stopped = run(r.state, const StopInput());

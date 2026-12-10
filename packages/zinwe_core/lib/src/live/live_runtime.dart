@@ -111,14 +111,23 @@ class LiveRuntime extends Notifier<LiveStatus> {
     if (_running) ref.read(liveClientProvider).visible();
   }
 
-  /// Network back: reconnect at once.
+  /// Network back: reconnect at once (core §3.10).
+  ///
+  /// Known gap (review a1a #5): nothing calls this yet, because no
+  /// connectivity plugin is pinned (PACKAGES.md). Until one is, a network
+  /// switch reconnects through the 45 s idle ping or the backoff, and every
+  /// app foreground (resume → `visible`) reconnects at once.
   void wake() => ref.read(liveClientProvider).wake();
 
   bool get _wanted {
     final session = ref.read(sessionControllerProvider).value;
+    final consent = ref.read(consentGateProvider);
+    // `checked`: on a cold start the first notice check must answer (or
+    // time out) before a ticket is taken.
     return !_paused &&
         session is SessionSignedIn &&
-        !ref.read(consentGateProvider).needed &&
+        consent.checked &&
+        !consent.needed &&
         !ref.read(versionGateProvider).required;
   }
 
@@ -133,7 +142,9 @@ class LiveRuntime extends Notifier<LiveStatus> {
     } else if (!_wanted && _running) {
       _running = false;
       _startSeq++;
-      client.stop();
+      // A pause keeps any rate-limit hold or live-off recheck for the next
+      // start; a sign-out forgets them with the session.
+      client.stop(forget: session is SessionSignedOut);
     }
     if (session is SessionSignedOut) {
       _loaded = false;
@@ -164,15 +175,20 @@ class LiveRuntime extends Notifier<LiveStatus> {
         );
       case UpdateRequiredNote(:final info):
         final body = info is Map ? info : const <String, Object?>{};
+        String? text(String key) {
+          final v = body[key];
+          return v is String ? v : null;
+        }
+
         ref
             .read(zinweHttpProvider)
             .reportUpdateRequired(
               UpdateRequiredError(
                 code: 'update_required',
-                detail: body['detail'] as String?,
-                minVersion: body['min_version'] as String?,
-                latestVersion: body['latest_version'] as String?,
-                storeUrl: body['store_url'] as String?,
+                detail: text('detail'),
+                minVersion: text('min_version'),
+                latestVersion: text('latest_version'),
+                storeUrl: text('store_url'),
               ),
             );
       case ConsentRequiredNote():

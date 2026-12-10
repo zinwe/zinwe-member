@@ -58,6 +58,64 @@ String toSocketUrl(String url, Uri apiBase) {
   return '$scheme://${apiBase.authority}$path';
 }
 
+/// Whether a live URL from the ticket answer may be used (review a1a #9).
+///
+/// Over an `https` API (dev and prod) the ticket travels in the auth frame
+/// and in `Authorization: Live`, so only `wss`/`https` URLs on the API's own
+/// host and port pass (`ws_url`/`poll_url` are built from the request host,
+/// core §3.3); a relative path is resolved on the API host. dart:io does not
+/// apply Android's cleartext rule, so this is the only guard. A local `http`
+/// API (dev flavour override) allows `ws`/`http` too.
+bool isSafeLiveUrl(String url, Uri apiBase, {required bool socket}) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return false;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return false;
+  if (!uri.hasScheme) return !trimmed.startsWith('//');
+  final scheme = uri.scheme.toLowerCase();
+  final secureApi = apiBase.scheme.toLowerCase() == 'https';
+  final allowed = socket
+      ? (secureApi
+            ? const {'wss', 'https'}
+            : const {'wss', 'https', 'ws', 'http'})
+      : (secureApi ? const {'https'} : const {'https', 'http'});
+  if (!allowed.contains(scheme)) return false;
+  if (!secureApi) return true;
+  return uri.host.toLowerCase() == apiBase.host.toLowerCase() &&
+      _portOf(uri) == _portOf(apiBase);
+}
+
+int _portOf(Uri u) => u.hasPort
+    ? u.port
+    : switch (u.scheme.toLowerCase()) {
+        'https' || 'wss' => 443,
+        'http' || 'ws' => 80,
+        _ => -1,
+      };
+
+/// Drops a `ws_url` / `poll_url` that [isSafeLiveUrl] refuses, so the
+/// machine reads the answer as `ticket_bad_answer` (when the URL it needs
+/// is gone) instead of sending the ticket somewhere it shouldn't go.
+Object? withSafeLiveUrls(Object? body, Uri apiBase) {
+  if (body is! Map || body['enabled'] != true) return body;
+  final ws = body['ws_url'];
+  final poll = body['poll_url'];
+  final wsOk = ws is String && isSafeLiveUrl(ws, apiBase, socket: true);
+  final pollOk = poll is String && isSafeLiveUrl(poll, apiBase, socket: false);
+  if (wsOk && pollOk) return body;
+  return <Object?, Object?>{
+    ...body,
+    'ws_url': wsOk ? ws : '',
+    'poll_url': pollOk ? poll : '',
+  };
+}
+
+/// An absolute poll URL for [isSafeLiveUrl]-checked [url].
+String toPollUrl(String url, Uri apiBase) {
+  final uri = Uri.parse(url.trim());
+  return uri.hasScheme ? url.trim() : apiBase.resolveUri(uri).toString();
+}
+
 /// Opens a socket. Swapped in tests.
 typedef SocketConnector = Future<WebSocket> Function(
   String url,
@@ -95,7 +153,9 @@ final class IoLiveDeps implements LiveDeps {
   @override
   Future<HttpResult> requestTicket() async {
     try {
-      return HttpOk(await _api.ticket(client: client));
+      return HttpOk(
+        withSafeLiveUrls(await _api.ticket(client: client), apiBase),
+      );
     } on Object catch (e) {
       return httpResultOf(e);
     }
@@ -117,10 +177,15 @@ final class IoLiveDeps implements LiveDeps {
     String? after,
     LiveAbort abort,
   ) async {
+    // Never send the ticket to a URL the guard refuses (also checked on
+    // the ticket answer): a failed poll, the machine backs off.
+    if (!isSafeLiveUrl(url, apiBase, socket: false)) return const HttpFail(0);
     final cancel = RequestCancel();
     abort.onAbort(cancel.cancel);
     try {
-      return HttpOk(await _api.poll(url, ticket, after, cancel: cancel));
+      return HttpOk(
+        await _api.poll(toPollUrl(url, apiBase), ticket, after, cancel: cancel),
+      );
     } on Object catch (e) {
       return httpResultOf(e);
     }
@@ -128,7 +193,9 @@ final class IoLiveDeps implements LiveDeps {
 
   @override
   LiveSocket openSocket(String url, LiveSocketHandlers handlers) => _IoSocket(
-    _connect(toSocketUrl(url, apiBase), {'X-Zinwe-App': appHeader}),
+    isSafeLiveUrl(url, apiBase, socket: true)
+        ? _connect(toSocketUrl(url, apiBase), {'X-Zinwe-App': appHeader})
+        : Future<WebSocket>.error(StateError('live URL refused')),
     handlers,
   );
 

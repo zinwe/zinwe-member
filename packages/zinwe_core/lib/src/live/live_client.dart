@@ -127,7 +127,11 @@ final class LiveClient {
     _dispatch(StartInput(stored));
   }
 
-  void stop() => _dispatch(const StopInput());
+  /// Disconnect. A later [start] still honours a rate-limit hold, a backoff
+  /// wait or live-off's recheck that was pending (an app pause must not
+  /// turn into a ticket at every foreground). [forget] drops them too: use
+  /// it when the session ends.
+  void stop({bool forget = false}) => _dispatch(StopInput(forget: forget));
 
   /// App in the foreground: one new ticket after 4409, reconnect now if
   /// waiting, probe a quiet socket.
