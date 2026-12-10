@@ -64,7 +64,11 @@ flutter run --flavor dev --dart-define=ZINWE_API_BASE_URL=http://10.0.2.2:8000
 .\tools\check.ps1          # dart format --set-exit-if-changed, analyze (fatal infos), tests
 .\tools\check.ps1 -Build   # ...plus debug APKs for dev and prod, one after the other
 .\tools\check.ps1 -Fix     # format instead of failing on formatting
+.\tools\check.ps1 -Release # ...plus a prod release APK and the permissions aapt2 reads from it
 ```
+
+Every run also checks the main `AndroidManifest.xml` (what release builds get) for the INTERNET permission and the
+backup rules: debug and profile builds add INTERNET on their own, so a gap there only shows on a release.
 
 Per package by hand: `dart analyze` / `dart test` in `packages/zinwe_api` (pure Dart),
 `flutter analyze` / `flutter test` in the others and in `app/`.
@@ -129,8 +133,10 @@ keyAlias=...
 keyPassword=...
 ```
 
-Without `key.properties`, release builds fall back to the debug key so `flutter build --release` still works
-locally; such a build cannot be uploaded to Play.
+Without `key.properties` a release build **fails**, so a debug-signed prod build can't slip out to testers. For a
+local-only release build (e.g. `check.ps1 -Release`), ask for the debug key on purpose:
+`$env:ZINWE_ALLOW_DEBUG_SIGNING='true'` for `flutter build` (or `-PallowDebugSigning=true` with Gradle itself). The build log always
+says which key signed a release.
 
 ## Security notes
 
@@ -139,7 +145,14 @@ locally; such a build cannot be uploaded to Play.
   faults through a callback with no payloads.
 - The install id and the live cursor are in the same secure storage (`KeyValueStore`); the cursor is cleared on
   sign-out.
-- `android:allowBackup="false"`: a restored backup must not carry a session to another phone.
+- Nothing is backed up or moved to a new phone: `android:allowBackup="false"` + `fullBackupContent="false"`
+  (API 23–30) and `dataExtractionRules` excluding every domain from cloud backup and device-to-device transfer
+  (Android 12+). The secure-storage values could not be read on another phone anyway (their Keystore keys never
+  move), so the member signs in again there.
+- Live URLs: over an `https` API the app only uses `wss`/`https` live URLs on the API's own host (the ticket travels
+  in them); anything else counts as a bad ticket answer.
+- Links from the server open only when safe: `store_url` must be an `https` Google Play link and `notice_url` a path
+  or an `https` page on the website; otherwise the app's own default opens.
 - Android permissions are asked only when a feature needs them, with a one-line reason (none in A0).
 
 ## Status
