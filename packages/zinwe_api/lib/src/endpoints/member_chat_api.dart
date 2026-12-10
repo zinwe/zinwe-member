@@ -180,6 +180,9 @@ final class MemberChatApi {
   String thumbPath(String fileId) =>
       '$_files${Uri.encodeComponent(fileId)}/thumb/';
 
+  /// F5: the thumbnail bytes (an image); 404 when the file has none.
+  Future<List<int>> thumb(String fileId) => _http.getBytes(thumbPath(fileId));
+
   /// F6: stops sharing a file this member sent (from any of their devices).
   Future<ChatFile> stopFile(String fileId) async {
     final res = await _http.post('$_files${Uri.encodeComponent(fileId)}/stop/');

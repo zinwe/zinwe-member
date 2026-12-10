@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:test/test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 
@@ -468,6 +469,39 @@ void main() {
       expect(sent.headers['Authorization'], 'Live tk9');
       expect(sent.queryParameters, {'after': '4', 'wait': 25});
       expect(sent.receiveTimeout, const Duration(seconds: 40));
+    });
+
+    // The machine owns backoff (finding a1a #6/#14): a 503 or a dead
+    // long-poll reaches it after one request, never three.
+    test('poll and config go out once: no client retries', () async {
+      final h = Harness()
+        ..adapter.reply(503)
+        ..adapter.reply(200, {'events': <Object?>[]});
+      await expectLater(
+        LiveApi(h.http)
+            .poll('https://dev.backend.zinwe.io/live/poll', 't', '4'),
+        throwsA(
+          isA<HttpStatusError>().having((e) => e.statusCode, 'status', 503),
+        ),
+      );
+      expect(h.adapter.requests, hasLength(1));
+      expect(h.sleeps, isEmpty);
+
+      final t = Harness()
+        ..adapter.fail(DioExceptionType.receiveTimeout)
+        ..adapter.reply(200, {'events': <Object?>[]});
+      await expectLater(
+        LiveApi(t.http)
+            .poll('https://dev.backend.zinwe.io/live/poll', 't', '4'),
+        throwsA(isA<NetworkError>()),
+      );
+      expect(t.adapter.requests, hasLength(1));
+
+      final c = Harness()
+        ..adapter.reply(502)
+        ..adapter.reply(200, {'enabled': true});
+      await expectLater(LiveApi(c.http).config(), throwsA(isA<ApiError>()));
+      expect(c.adapter.requests, hasLength(1));
     });
   });
 

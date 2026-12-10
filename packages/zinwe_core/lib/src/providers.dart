@@ -63,6 +63,11 @@ final memberWorkApiProvider = Provider<MemberWorkApi>(
   (ref) => MemberWorkApi(ref.watch(zinweHttpProvider)),
 );
 
+/// The one task API (member-api T1–T5); same class for both apps.
+final tasksApiProvider = Provider<TasksApi>(
+  (ref) => TasksApi(ref.watch(zinweHttpProvider)),
+);
+
 final pushApiProvider = Provider<PushApi>(
   (ref) => PushApi(ref.watch(zinweHttpProvider)),
 );

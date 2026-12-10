@@ -14,6 +14,11 @@ final class FakeAdapter implements HttpClientAdapter {
     _replies.add(_Reply(status: status, json: json, headers: headers));
   }
 
+  /// Queues a raw byte answer (an image).
+  void replyBytes(int status, List<int> bytes, {String type = 'image/png'}) {
+    _replies.add(_Reply(status: status, bytes: bytes, type: type));
+  }
+
   /// Queues a transport failure (no answer at all).
   void fail(DioExceptionType type) => _replies.add(_Reply(failure: type));
 
@@ -34,6 +39,16 @@ final class FakeAdapter implements HttpClientAdapter {
     if (failure != null) {
       throw DioException(requestOptions: options, type: failure);
     }
+    final bytes = reply.bytes;
+    if (bytes != null) {
+      return ResponseBody.fromBytes(
+        bytes,
+        reply.status,
+        headers: {
+          Headers.contentTypeHeader: [reply.type],
+        },
+      );
+    }
     final json = reply.json;
     return ResponseBody.fromString(
       json == null ? '' : jsonEncode(json),
@@ -50,9 +65,18 @@ final class FakeAdapter implements HttpClientAdapter {
 }
 
 final class _Reply {
-  const _Reply({this.status = 0, this.json, this.headers, this.failure});
+  const _Reply({
+    this.status = 0,
+    this.json,
+    this.headers,
+    this.failure,
+    this.bytes,
+    this.type = 'image/png',
+  });
 
   final int status;
+  final List<int>? bytes;
+  final String type;
   final Object? json;
   final Map<String, List<String>>? headers;
   final DioExceptionType? failure;

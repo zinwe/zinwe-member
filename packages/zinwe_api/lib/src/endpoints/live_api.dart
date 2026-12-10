@@ -4,6 +4,11 @@ import '../client/zinwe_http.dart';
 /// X3). Answers stay raw JSON: the live client (zinwe_core) reads them
 /// leniently, as the web client does, so a strange answer is a failed call,
 /// never a crash. Errors are thrown as `ApiError`s like every other call.
+///
+/// The live machine owns the backoff (core §3.10), so the config and poll
+/// GETs go out once, without the client's retries: a failed poll reaches
+/// the machine at once, and a retry never meets the server's "one poll at a
+/// time" 429 while the first poll is still held.
 final class LiveApi {
   const LiveApi(this._http);
 
@@ -19,7 +24,7 @@ final class LiveApi {
 
   /// `GET /api/live/config/`: `{enabled, transport}` without a ticket.
   Future<Object?> config() async {
-    final res = await _http.get('/api/live/config/');
+    final res = await _http.get('/api/live/config/', retry: false);
     return res.data;
   }
 
@@ -41,6 +46,7 @@ final class LiveApi {
       headers: {'Authorization': 'Live $ticket'},
       receiveTimeout: Duration(seconds: waitS + 15),
       cancel: cancel,
+      retry: false,
     );
     return res.data;
   }

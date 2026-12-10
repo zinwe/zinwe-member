@@ -214,6 +214,18 @@ void main() {
       expect(h.sleeps, isEmpty);
     });
 
+    test('a GET sent with retry: false goes out once', () async {
+      final h = Harness()
+        ..adapter.reply(503)
+        ..adapter.reply(200, {});
+      await expectLater(
+        h.http.get('/api/live/config/', retry: false),
+        throwsA(isA<HttpStatusError>()),
+      );
+      expect(h.adapter.requests, hasLength(1));
+      expect(h.sleeps, isEmpty);
+    });
+
     test('a 4xx GET is not retried', () async {
       final h = Harness()..adapter.reply(404, {});
       await expectLater(

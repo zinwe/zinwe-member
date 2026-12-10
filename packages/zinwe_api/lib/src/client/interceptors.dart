@@ -23,6 +23,10 @@ abstract final class ZinweRequestExtra {
 
   /// How many retries this request has had so far.
   static const String retryCount = 'zinwe.retryCount';
+
+  /// Set to false on a request that must never be retried here, because its
+  /// caller owns the backoff (the live channel's config and long-poll calls).
+  static const String retry = 'zinwe.retry';
 }
 
 /// Adds `X-Zinwe-App: <app>/<version> (<platform>; <build>)` (core §6).
@@ -106,6 +110,9 @@ final class RetryInterceptor extends Interceptor {
   bool _isRetryable(DioException err) {
     final method = err.requestOptions.method.toUpperCase();
     if (!RetryPolicy.idempotentMethods.contains(method)) return false;
+    if (err.requestOptions.extra[ZinweRequestExtra.retry] == false) {
+      return false;
+    }
     return switch (err.type) {
       DioExceptionType.connectionTimeout ||
       DioExceptionType.receiveTimeout ||

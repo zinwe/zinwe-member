@@ -112,7 +112,14 @@ final class ZinweHttp {
     String path, {
     Map<String, Object?>? query,
     bool authenticate = true,
-  }) => request('GET', path, query: query, authenticate: authenticate);
+    bool retry = true,
+  }) => request(
+    'GET',
+    path,
+    query: query,
+    authenticate: authenticate,
+    retry: retry,
+  );
 
   Future<ApiResponse> post(
     String path, {
@@ -138,6 +145,9 @@ final class ZinweHttp {
   /// after the interceptors' own, so a caller can send the header
   /// `Authorization: Live <ticket>` with `authenticate: false`. [receiveTimeout] overrides the
   /// client's for one call (a long-poll waits up to 25 s on the server).
+  /// [retry] false sends the call once even when it is a GET: for callers
+  /// that own their backoff (the live channel), so a failure reaches them
+  /// at once and one try never becomes three.
   Future<ApiResponse> request(
     String method,
     String path, {
@@ -147,6 +157,7 @@ final class ZinweHttp {
     Map<String, String>? headers,
     Duration? receiveTimeout,
     RequestCancel? cancel,
+    bool retry = true,
   }) async {
     try {
       final response = await _dio.request<Object?>(
@@ -158,10 +169,32 @@ final class ZinweHttp {
           method: method,
           headers: headers,
           receiveTimeout: receiveTimeout,
-          extra: {ZinweRequestExtra.authenticate: authenticate},
+          extra: {
+            ZinweRequestExtra.authenticate: authenticate,
+            if (!retry) ZinweRequestExtra.retry: false,
+          },
         ),
       );
       return ApiResponse(response.statusCode ?? 0, _emptyToNull(response.data));
+    } on DioException catch (e) {
+      final error = mapDioException(e);
+      _signal(error, e.requestOptions);
+      throw error;
+    }
+  }
+
+  /// GETs raw bytes (an image), e.g. member-api F5 thumbnails. Errors are
+  /// [ApiError]s like every other call; a 404 has no JSON body.
+  Future<List<int>> getBytes(String path) async {
+    try {
+      final response = await _dio.get<List<int>>(
+        path,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: const {'Accept': 'image/*'},
+        ),
+      );
+      return response.data ?? const [];
     } on DioException catch (e) {
       final error = mapDioException(e);
       _signal(error, e.requestOptions);
