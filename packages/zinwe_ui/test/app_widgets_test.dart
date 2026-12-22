@@ -316,6 +316,22 @@ void main() {
       expect(find.byType(ZinweUndoToast), findsNothing);
       expect(undos, 1);
     });
+
+    testWidgets('spacing as on the Tasks board: 8 px tick → word → dot → '
+        '"Undo" (the board pulls the button back by its own padding)', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(ZinweUndoToast(word: 'Done', onUndo: () {})),
+      );
+      final tick = tester.getRect(find.byIcon(Icons.check));
+      final word = tester.getRect(find.text('Done'));
+      final dot = tester.getRect(find.text('·'));
+      final undo = tester.getRect(find.text('Undo'));
+      expect(word.left - tick.right, 8);
+      expect(dot.left - word.right, 8);
+      expect(undo.left - dot.right, 8);
+    });
   });
 
   testWidgets('offline banner says how many changes wait', (tester) async {
