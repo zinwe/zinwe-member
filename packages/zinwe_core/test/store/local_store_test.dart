@@ -328,11 +328,26 @@ void main() {
           const StoredCursor(subject: 'm34', cursor: '10240'),
         );
         expect(old.values.containsKey(oldKey), isFalse);
+        // Nothing from before the cursor is held: a full load is owed, in
+        // the same transaction as the cursor (a1b #12).
+        expect(await store.kvGet(StoreKeys.reloadPending), 'fresh');
         // A second start finds nothing to move.
         expect(await store.migrateCursorFrom(old, oldKey), isFalse);
         expect((await store.readCursor())!.cursor, '10240');
       },
     );
+
+    test('a store that already loaded once owes no full load', () async {
+      await store.kvSet(
+        StoreKeys.tasksServerTime('scope=all'),
+        '2026-12-22T05:00:00Z',
+      );
+      final old = MemoryKeyValueStore({
+        oldKey: '{"subject":"m34","cursor":"10240"}',
+      });
+      expect(await store.migrateCursorFrom(old, oldKey), isTrue);
+      expect(await store.kvGet(StoreKeys.reloadPending), isNull);
+    });
 
     test(
       'a cursor already in the store wins; the old key still goes',
@@ -355,6 +370,64 @@ void main() {
       expect(await store.readCursor(), isNull);
       expect(old.values, isEmpty);
     });
+  });
+
+  test(
+    'a1b #14: a failed insert never puts its values in the log line',
+    () async {
+      await store.kvSet('dup', 'first');
+      Object? error;
+      try {
+        await store.db.customStatement(
+          'INSERT INTO kv (key, value) VALUES (?, ?)',
+          ['dup', 'Reached the site, gate code 4471'],
+        );
+      } on Object catch (e) {
+        error = e;
+      }
+      expect(error, isNotNull);
+      // What sqlite3 itself prints: the SQL and every parameter.
+      expect('$error', contains('gate code 4471'));
+      final logged = describeStoreError(error!);
+      expect(logged, startsWith('SqliteException('));
+      expect(logged, isNot(contains('4471')));
+      expect(logged, isNot(contains('INSERT')));
+    },
+  );
+
+  test('a1b #9: chats sort by their last line, pinned first, not by load '
+      'time', () async {
+    Map<String, Object?> conv(int id, String last, {bool pinned = false}) => {
+      'id': id,
+      'kind': 'group',
+      'name': 'C$id',
+      'pinned': pinned,
+      'last': {'id': 1, 'body': 'x', 'at': last},
+    };
+    for (final (id, last, pinned) in [
+      (1, '2026-12-20T05:00:00Z', false),
+      (2, '2026-12-22T05:00:00Z', false),
+      (3, '2026-12-10T05:00:00Z', true),
+      (4, '2026-12-21T05:00:00Z', false),
+    ]) {
+      await store.putConversation(
+        'g$id',
+        conv(id, last, pinned: pinned),
+        at: 1,
+      );
+    }
+    expect((await store.conversations()).map((c) => c.key), [
+      'g3',
+      'g2',
+      'g4',
+      'g1',
+    ]);
+    expect((await store.watchConversations().first).map((c) => c.key), [
+      'g3',
+      'g2',
+      'g4',
+      'g1',
+    ]);
   });
 
   test('drafts: empty text deletes', () async {

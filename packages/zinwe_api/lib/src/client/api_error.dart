@@ -81,10 +81,16 @@ enum NetworkFailure { timeout, offline, cancelled, badCertificate, unknown }
 
 /// No usable answer arrived: offline, timeout, TLS problem.
 final class NetworkError extends ApiError {
-  const NetworkError(this.failure, {this.cause});
+  const NetworkError(this.failure, {this.cause, this.beforeSend = false});
 
   final NetworkFailure failure;
   final Object? cause;
+
+  /// True only when the request surely never left the phone: the
+  /// connection itself failed (DNS, refused, no route) before any byte of
+  /// the request went out. A connection that dropped after the request was
+  /// written (`offline` too, in Dio's words) is false: it may have landed.
+  final bool beforeSend;
 
   @override
   String toString() => 'NetworkError($failure)';

@@ -35,6 +35,19 @@ The member app has its own version in `app/pubspec.yaml`.
   (`faint`, `doneSurface`, `accentOnInk`, `scrim`, bubble / sheet / toast radii, `ZinweShadows`, chat / card /
   pill / section / toast type).
 
+- Review a1b fixes (store, sync, outbox): the store fills over REST whatever the live channel says (nothing
+  loaded yet → full load; live off / REST fallback → `changed_since` walk on start, foreground and when the channel
+  goes off); the MB4 cursor migration also marks a full load; an `unsure` op stays `unsure` until a read shows where
+  it stands (only a connection that never opened, `NetworkError.beforeSend`, counts as not sent); ops on one task
+  go in order and a queued edit's `if_rev` follows the `rev` the op before it returned; lost-answer checks count
+  only this member's own rows (activity words `step_done` / `finished` / …, a ticked step, `done_at`; chat lines by
+  echoed `client_ref`, else own id + trimmed text above the chat's matched floor, paging back); a full load never
+  tombstones a row the outbox wrote during the walk; REST copies use the stored server offset; chats sort by last
+  line; task ops past 24 h go with a notice; the 48 h gap counts from the last server contact; a Keystore read
+  failure or a passing open error keeps the file (memory for this run); store logs carry a type and a code only;
+  the open/wipe chain survives a failed step; a batch that cannot be written resyncs; a disposed outbox sends
+  nothing more; WAL checked for plaintext while open.
+
 ## A1 slot 1 · 2026-12-10 (A1: MB1, MB2, MB4, MB7, A0.3 TODOs)
 
 - `zinwe_api` (MB1): the member contract shapes of core §4–§7 and member-api §3 (sign-in steps, `SignedIn` /

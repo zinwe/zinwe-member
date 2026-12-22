@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -152,6 +153,41 @@ void main() {
             NetworkFailure.offline,
           ),
         ),
+      );
+    });
+
+    test('only a connection that never opened counts as never sent '
+        '(a1b #3)', () {
+      final o = RequestOptions(path: '/api/tasks/');
+      NetworkError mapped(Object? error) => mapDioException(
+        DioException.connectionError(
+          requestOptions: o,
+          reason: 'x',
+          error: error,
+        ),
+      ) as NetworkError;
+      // DNS / refused / no route while opening: nothing was written.
+      final refused = mapped(const SocketException('Connection refused'));
+      expect(
+        (refused.failure, refused.beforeSend),
+        (NetworkFailure.offline, true),
+      );
+      // The socket dropped after the request went out: it may have landed.
+      final dropped = mapped(
+        const HttpException(
+          'Connection closed before full header was received',
+        ),
+      );
+      expect(
+        (dropped.failure, dropped.beforeSend),
+        (NetworkFailure.offline, false),
+      );
+      expect(mapped(null).beforeSend, isFalse);
+      expect(
+        (mapDioException(
+          DioException(requestOptions: o),
+        ) as NetworkError).beforeSend,
+        isFalse,
       );
     });
 

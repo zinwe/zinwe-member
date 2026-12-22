@@ -15,7 +15,8 @@ abstract final class StoreKeys {
 
   /// `tasks_server_time:<filter>`: the `server_time` of the last full or
   /// delta walk for that filter (the next `changed_since`).
-  static String tasksServerTime(String filter) => 'tasks_server_time:$filter';
+  static String tasksServerTime(String filter) =>
+      '$tasksServerTimePrefix$filter';
   static const String meJson = 'me_json';
 
   /// This member's id (finding an own line after a lost answer).
@@ -34,6 +35,18 @@ abstract final class StoreKeys {
 
   /// When the conversation list was last loaded (local ms).
   static const String chatLoadedAt = 'chat_loaded_at';
+
+  /// When the store last heard from the server (local ms): a live batch, a
+  /// `synced`, a REST walk. The 48 h "long gap" counts from it.
+  static const String lastSyncedMs = 'last_synced_ms';
+
+  /// `outbox_floor:<target>`: the highest line id an op of this chat (or
+  /// task thread) already matched or got back. A lost answer is looked for
+  /// above it only, so one server line answers one op.
+  static String outboxFloor(String target) => 'outbox_floor:$target';
+
+  /// Prefix of [tasksServerTime] keys.
+  static const String tasksServerTimePrefix = 'tasks_server_time:';
 }
 
 /// What the store keeps (§6.1 "Kept").
@@ -154,12 +167,20 @@ final class LocalStore {
       try {
         final v = jsonDecode(raw);
         if (v is Map && v['subject'] is String && v['cursor'] is String) {
-          await writeCursor(
-            StoredCursor(
-              subject: v['subject'] as String,
-              cursor: v['cursor'] as String,
-            ),
-          );
+          await transaction(() async {
+            await writeCursor(
+              StoredCursor(
+                subject: v['subject'] as String,
+                cursor: v['cursor'] as String,
+              ),
+            );
+            // The channel resumes from this cursor and never says `fresh`,
+            // but nothing from before it is held here yet: a full load
+            // runs at the next start, whatever the channel does (a1b #12).
+            if (!await _hasTasksServerTime()) {
+              await kvSet(StoreKeys.reloadPending, 'fresh');
+            }
+          });
           moved = true;
         }
       } on FormatException {
@@ -172,6 +193,27 @@ final class LocalStore {
       // The drift copy wins from now on; the old one is never read again.
     }
     return moved;
+  }
+
+  Future<bool> _hasTasksServerTime() async {
+    final rows =
+        await (db.select(db.kv)
+              ..where((t) => t.key.like('${StoreKeys.tasksServerTimePrefix}%'))
+              ..limit(1))
+            .get();
+    return rows.isNotEmpty;
+  }
+
+  // --- outbox floors -----------------------------------------------------
+
+  /// See [StoreKeys.outboxFloor]; 0 when none.
+  Future<int> outboxFloor(String target) async =>
+      int.tryParse(await kvGet(StoreKeys.outboxFloor(target)) ?? '') ?? 0;
+
+  /// Raises [target]'s floor to [lineId] (never lowers it).
+  Future<void> raiseOutboxFloor(String target, int lineId) async {
+    if (lineId <= await outboxFloor(target)) return;
+    await kvSet(StoreKeys.outboxFloor(target), '$lineId');
   }
 
   // --- seen events -------------------------------------------------------
@@ -269,10 +311,19 @@ final class LocalStore {
 
   /// After a full load: tasks held here that the server no longer lists
   /// left the caller's set. They turn into tombstones (keeping their `rev`).
-  Future<int> forgetTasksNotIn(Set<int> listed) async {
-    final rows = await (db.select(
-      db.tasks,
-    )..where((t) => t.tombstone.equals(false))).get();
+  /// Only rows stored at or before [storedBefore] (the walk's start, µs)
+  /// count: a task the outbox wrote while the walk ran was simply not on a
+  /// page yet (a1b #7).
+  Future<int> forgetTasksNotIn(Set<int> listed, {int? storedBefore}) async {
+    final rows =
+        await (db.select(db.tasks)..where(
+              (t) =>
+                  t.tombstone.equals(false) &
+                  (storedBefore == null
+                      ? const Constant(true)
+                      : t.storedAt.isSmallerOrEqualValue(storedBefore)),
+            ))
+            .get();
     var n = 0;
     for (final row in rows) {
       if (listed.contains(row.id)) continue;
@@ -460,23 +511,44 @@ final class LocalStore {
     }
   }
 
-  Future<List<ConversationRow>> conversations() =>
-      (db.select(db.conversations)
-            ..where((t) => t.active.equals(true))
-            ..orderBy([
-              (t) => OrderingTerm.desc(t.pinned),
-              (t) => OrderingTerm.desc(t.heldAt),
-            ]))
-          .get();
+  /// Active chats: pinned first, then by the time of their last line
+  /// (newest first), then by key. Not by `held_at`: a REST load stamps every
+  /// row with the same time (a1b #9).
+  Future<List<ConversationRow>> conversations() async =>
+      _sortConversations(await _activeConversations().get());
 
   Stream<List<ConversationRow>> watchConversations() =>
-      (db.select(db.conversations)
-            ..where((t) => t.active.equals(true))
-            ..orderBy([
-              (t) => OrderingTerm.desc(t.pinned),
-              (t) => OrderingTerm.desc(t.heldAt),
-            ]))
-          .watch();
+      _activeConversations().watch().map(_sortConversations);
+
+  SimpleSelectStatement<$ConversationsTable, ConversationRow>
+  _activeConversations() =>
+      db.select(db.conversations)..where((t) => t.active.equals(true));
+
+  static List<ConversationRow> _sortConversations(List<ConversationRow> rows) {
+    final last = {for (final r in rows) r.key: lastLineAt(r)};
+    return [...rows]..sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      final byTime = last[b.key]!.compareTo(last[a.key]!);
+      return byTime != 0 ? byTime : a.key.compareTo(b.key);
+    });
+  }
+
+  /// When [row]'s last line was posted (µs): `last_message_at`, else
+  /// `last.at`, else 0.
+  static int lastLineAt(ConversationRow row) {
+    try {
+      final v = jsonDecode(row.json);
+      if (v is Map<String, Object?>) {
+        final last = v['last'];
+        return microsOf(v['last_message_at']) ??
+            (last is Map<String, Object?> ? microsOf(last['at']) : null) ??
+            0;
+      }
+    } on FormatException {
+      // Fall through.
+    }
+    return 0;
+  }
 
   // --- chat lines --------------------------------------------------------
 
@@ -675,6 +747,10 @@ final class LocalStore {
   Future<void> removePendingLine(String clientRef) => (db.delete(
     db.pendingLines,
   )..where((t) => t.clientRef.equals(clientRef))).go();
+
+  Future<PendingLineRow?> pendingLine(String clientRef) => (db.select(
+    db.pendingLines,
+  )..where((t) => t.clientRef.equals(clientRef))).getSingleOrNull();
 
   Future<List<PendingLineRow>> pendingLines(String convKey) =>
       (db.select(db.pendingLines)

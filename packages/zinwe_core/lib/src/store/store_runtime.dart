@@ -2,14 +2,19 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:drift/isolate.dart' show DriftRemoteException;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderException;
 import 'package:path_provider/path_provider.dart';
+import 'package:sqlite3/sqlite3.dart' show SqliteException;
+import 'package:zinwe_api/zinwe_api.dart';
 
 import '../device/device_identity.dart';
 import '../env/app_kind.dart';
 import '../live/live_client.dart';
 import '../live/live_runtime.dart';
+import '../live/machine.dart';
 import '../live/types.dart';
 import '../providers.dart';
 import '../session/session_controller.dart';
@@ -103,6 +108,14 @@ class StoreRuntime extends Notifier<StoreSession?> {
   Future<void> _chain = Future<void>.value();
   StoreSession? _session;
   void Function()? _offNotes;
+  void Function()? _offStatus;
+
+  /// Where store errors are written (codes and types only, never a body).
+  /// Tests swap it to read what would reach logcat.
+  @visibleForTesting
+  static void Function(String line) log = _debugLog;
+
+  static void _debugLog(String line) => debugPrint(line);
 
   /// What the chain will leave: open (true), wiped (false), unknown (null).
   bool? _target;
@@ -153,14 +166,19 @@ class StoreRuntime extends Notifier<StoreSession?> {
     switch (session) {
       case SessionSignedIn() when _target != true:
         _target = true;
-        _chain = _chain.then((_) => _open());
+        _chain = _step(_chain, _open);
       case SessionSignedOut() when _target != false:
         _target = false;
-        _chain = _chain.then((_) => _wipe());
+        _chain = _step(_chain, _wipe);
       default:
         break;
     }
   }
+
+  /// Runs [step] after [chain]. A step that throws is reported and the
+  /// chain goes on, so a later sign-out still wipes (a1b #20).
+  static Future<void> _step(Future<void> chain, Future<void> Function() step) =>
+      chain.then((_) => step()).catchError(_report);
 
   Future<void> _open() async {
     if (_session != null) return;
@@ -191,12 +209,22 @@ class StoreRuntime extends Notifier<StoreSession?> {
     final deps = ref.read(liveDepsProvider);
     final chat = ref.read(chatSourceProvider);
     final tasks = ref.read(tasksApiProvider);
+    final cursor = ref.read(liveCursorHolderProvider);
     final engine = SyncEngine(
       store: store,
       tasks: tasks,
       chat: chat,
       serverOffsetMs: () =>
           client.clock == null ? null : client.serverNow() - deps.now(),
+      liveDown: () => liveIsDown(client.status),
+      // The channel's cursor ran past a batch that rolled back: a pause /
+      // resume replays from the stored one (the engine also resyncs).
+      onBatchFailed: () => unawaited(
+        store.readCursor().then(
+          (stored) => cursor.value = stored,
+          onError: _report,
+        ),
+      ),
       onError: _report,
     );
     final outbox = Outbox(
@@ -206,7 +234,6 @@ class StoreRuntime extends Notifier<StoreSession?> {
       selfMemberId: kind == AppKind.member ? _selfMemberId(store) : null,
       onError: _report,
     );
-    final cursor = ref.read(liveCursorHolderProvider);
     try {
       cursor.value = await store.readCursor();
     } on Object catch (e, st) {
@@ -214,6 +241,14 @@ class StoreRuntime extends Notifier<StoreSession?> {
     }
     cursor.sink = engine.onCursor;
     _offNotes = client.on(engine.onNote);
+    // Live off or REST fallback: nothing will arrive live, so the store
+    // catches up over REST (core §7.3, a1b #1, #13).
+    var wasDown = liveWentOff(client.status);
+    _offStatus = client.onStatus((status) {
+      final down = liveWentOff(status);
+      if (down && !wasDown) engine.liveWentDown();
+      wasDown = down;
+    });
     final session = StoreSession(
       store: store,
       engine: engine,
@@ -246,6 +281,8 @@ class StoreRuntime extends Notifier<StoreSession?> {
   void _detach() {
     _offNotes?.call();
     _offNotes = null;
+    _offStatus?.call();
+    _offStatus = null;
     if (ref.mounted) {
       final cursor = ref.read(liveCursorHolderProvider);
       cursor
@@ -285,11 +322,50 @@ class StoreRuntime extends Notifier<StoreSession?> {
     };
   }
 
-  static void _report(Object error, StackTrace stack) {
-    // Never a token or a body: errors here carry codes and statuses only.
-    debugPrint('zinwe store: $error');
-  }
+  /// Never a token or a body: only the error's type and code reach the
+  /// log (release builds write it to logcat), a1b #14.
+  static void _report(Object error, StackTrace stack) =>
+      log('zinwe store: ${describeStoreError(error)}');
 }
+
+/// A store or sync error as a line safe for logs: its type and its codes.
+/// Never its message: a SQLite error's text carries the SQL and its
+/// parameters (chat bodies, task JSON, outbox payloads).
+String describeStoreError(Object error) {
+  var e = error;
+  for (var i = 0; i < 4; i++) {
+    if (e is DriftRemoteException) {
+      e = e.remoteCause;
+    } else if (e is ProviderException) {
+      e = e.exception;
+    } else {
+      break;
+    }
+  }
+  return switch (e) {
+    SqliteException(:final extendedResultCode) =>
+      'SqliteException($extendedResultCode)',
+    HttpStatusError(:final statusCode, :final code) =>
+      'HttpStatusError($statusCode, ${code ?? '-'})',
+    NetworkError(:final failure) => 'NetworkError(${failure.name})',
+    ApiError(:final code) => '${e.runtimeType}(${code ?? '-'})',
+    _ => '${e.runtimeType}',
+  };
+}
+
+/// Live updates are not coming in: live off for the company, REST fallback,
+/// or waiting between failed tickets. Foreground then walks
+/// `changed_since` instead of trusting the channel.
+bool liveIsDown(LiveStatus s) =>
+    s.phase == LivePhase.off ||
+    s.phase == LivePhase.waiting ||
+    (s.phase == LivePhase.polling && s.transport == LiveTransport.rest);
+
+/// The channel settled into "no live updates": off, or polling on REST.
+/// (Waiting between tickets is a passing state and is left to foreground.)
+bool liveWentOff(LiveStatus s) =>
+    s.phase == LivePhase.off ||
+    (s.phase == LivePhase.polling && s.transport == LiveTransport.rest);
 
 /// The live cursor in memory, read from the store before the channel
 /// starts; every move goes to [sink] (the sync engine), which writes it in

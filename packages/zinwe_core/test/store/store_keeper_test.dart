@@ -6,13 +6,15 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_core/zinwe_core.dart';
 
+import '../support/storage_fakes.dart';
+
 void main() {
   late Directory dir;
   late MemoryKeyValueStore secure;
 
   var seed = 0;
-  StoreKeeper keeper({StoreOpener? opener}) => StoreKeeper(
-    secure: secure,
+  StoreKeeper keeper({StoreOpener? opener, KeyValueStore? on}) => StoreKeeper(
+    secure: on ?? secure,
     recordKey: 'zinwe.zinwe.store',
     directory: () async => dir,
     opener: opener,
@@ -117,5 +119,97 @@ void main() {
     await opened.db.close();
     expect(dbFiles(), isEmpty);
     expect(secure.values.containsKey('zinwe.zinwe.store'), isFalse);
+  });
+
+  test(
+    'a1b #22: while the database is open its WAL holds no plaintext',
+    () async {
+      final k = keeper();
+      final opened = await k.open();
+      const marker = 'plain-marker-5521 Reached the site';
+      for (var i = 0; i < 20; i++) {
+        await opened.db
+            .into(opened.db.kv)
+            .insert(KvCompanion.insert(key: 'k$i', value: '$marker $i'));
+      }
+      final wal = dir.listSync().whereType<File>().firstWhere(
+        (f) => f.path.endsWith('.db-wal'),
+      );
+      final bytes = wal.readAsBytesSync();
+      expect(
+        bytes,
+        isNotEmpty,
+        reason: 'the rows sit in the WAL until a checkpoint',
+      );
+      final text = String.fromCharCodes(bytes);
+      expect(text, isNot(contains('plain-marker-5521')));
+      expect(text, isNot(contains('SQLite format 3')));
+      expect(text, isNot(contains('CREATE TABLE')));
+      await opened.db.close();
+    },
+  );
+
+  test('a1b #8: secure storage that fails to answer deletes nothing: this '
+      'run is in memory, the next one finds the data', () async {
+    final flaky = FlakyKeyValueStore();
+    final first = await keeper(on: flaky).open();
+    await first.db
+        .into(first.db.kv)
+        .insert(KvCompanion.insert(key: 'outbox', value: 'kept'));
+    await first.db.close();
+    final files = dbFiles();
+    final record = flaky.values['zinwe.zinwe.store'];
+
+    flaky.failReads = true;
+    final hiccup = await keeper(on: flaky).open();
+    expect(hiccup.persistent, isFalse);
+    expect(await hiccup.db.select(hiccup.db.kv).get(), isEmpty);
+    await hiccup.db.close();
+    expect(dbFiles(), files);
+    expect(flaky.values['zinwe.zinwe.store'], record);
+
+    flaky.failReads = false;
+    final again = await keeper(on: flaky).open();
+    expect(again.persistent, isTrue);
+    expect((await again.db.select(again.db.kv).getSingle()).value, 'kept');
+    await again.db.close();
+  });
+
+  test('a1b #19: a passing open failure (I/O, busy) keeps the file and its '
+      'key; only a bad file or key is replaced', () async {
+    final first = await keeper().open();
+    await first.db
+        .into(first.db.kv)
+        .insert(KvCompanion.insert(key: 'outbox', value: 'kept'));
+    await first.db.close();
+    final files = dbFiles();
+    final record = secure.values['zinwe.zinwe.store'];
+
+    for (final error in <Exception>[
+      const FileSystemException('No space left on device'),
+      SqliteException(extendedResultCode: 10, message: 'disk I/O error'),
+      SqliteException(extendedResultCode: 5, message: 'database is locked'),
+    ]) {
+      final opened = await keeper(
+        opener: (file, key) => NativeDatabase(file, setup: (db) => throw error),
+      ).open();
+      expect(opened.persistent, isFalse, reason: '$error');
+      await opened.db.close();
+      expect(dbFiles(), files);
+      expect(secure.values['zinwe.zinwe.store'], record);
+    }
+
+    final again = await keeper().open();
+    expect((await again.db.select(again.db.kv).getSingle()).value, 'kept');
+    await again.db.close();
+
+    expect(StoreKeeper.fileIsBad(StateError('No cipher')), isTrue);
+    expect(
+      StoreKeeper.fileIsBad(
+        SqliteException(extendedResultCode: 26, message: 'not a database'),
+      ),
+      isTrue,
+    );
+    expect(StoreKeeper.fileIsBad(const FileSystemException('busy')), isFalse);
   });
 }

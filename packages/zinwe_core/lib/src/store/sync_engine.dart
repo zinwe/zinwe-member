@@ -29,6 +29,12 @@ final class SyncHint {
 /// * A reload the channel asked for is written down (`reload_pending`) in the
 ///   same transaction as the cursor that comes with it, so a kill before the
 ///   reload finishes reloads again at the next start.
+/// * The store never waits on the channel to be filled (core §7.3, §6.3.1):
+///   with no `tasks_server_time` yet, start and foreground run a full load;
+///   with live off or on REST fallback they run a `changed_since` walk.
+/// * A batch whose transaction fails (its events and cursor roll back) is
+///   followed by a `resync`, and [onBatchFailed] lets the channel's cursor
+///   go back to the stored one.
 ///
 /// Everything runs one job at a time, in the order the live channel gave.
 final class SyncEngine {
@@ -40,6 +46,8 @@ final class SyncEngine {
     this.pageLimit = 300,
     int Function()? nowMs,
     this.serverOffsetMs,
+    this.liveDown,
+    this.onBatchFailed,
     this.onError,
   }) : _nowMs = nowMs ?? _wallMs;
 
@@ -55,6 +63,14 @@ final class SyncEngine {
   /// The live channel's clock: `server_now − local now`, in ms (core §3.8).
   final int? Function()? serverOffsetMs;
 
+  /// True while live updates are not coming in: live off for the company,
+  /// REST fallback, or waiting between failed tickets.
+  final bool Function()? liveDown;
+
+  /// A batch of live events could not be written (rolled back with its
+  /// cursor): the channel's in-memory cursor is ahead of the store's.
+  final void Function()? onBatchFailed;
+
   /// Told about a job that failed (never with a token or a body).
   final void Function(Object error, StackTrace stack)? onError;
 
@@ -69,6 +85,9 @@ final class SyncEngine {
   final StreamController<SyncHint> _hints = StreamController.broadcast();
   final List<_Job> _queue = [];
   bool _draining = false;
+
+  /// A reload is queued or running (start / foreground do not add another).
+  int _reloads = 0;
   Completer<void>? _idle;
 
   /// The conversation the person has open, reloaded after a resync.
@@ -113,25 +132,36 @@ final class SyncEngine {
 
   // --- start, foreground ---------------------------------------------------
 
-  /// At app start (after the store opened): a reload left unfinished, or
-  /// more than [longGap] since the last sync, runs now.
+  /// At app start (after the store opened): a reload left unfinished, a
+  /// first load that never finished, live off, or more than [longGap] since
+  /// the store last heard from the server: the REST load runs now, whatever
+  /// the live channel does (a1b #1, #13).
   Future<void> start() async {
     final pending = await store.kvGet(StoreKeys.reloadPending);
     if (pending != null) {
       _enqueue(_ReloadJob(pending, resumed: true));
-    } else if (await _awayTooLong()) {
+    } else if (!await _loaded()) {
+      _enqueue(const _ReloadJob('fresh'));
+    } else if (_isLiveDown() || await _awayTooLong()) {
       _enqueue(const _ReloadJob('resync'));
     }
     await idle;
     await runPendingFetches();
   }
 
-  /// App foreground or network back (§6.3.6): finish a reload left over,
-  /// and reload the conversation list when it is older than 5 minutes.
+  /// App foreground or network back (§6.3.6): finish a reload left over, a
+  /// first load not done yet, a `changed_since` walk while live is off, else
+  /// reload the conversation list when it is older than 5 minutes.
   Future<void> foreground() async {
     final pending = await store.kvGet(StoreKeys.reloadPending);
-    if (pending != null) {
+    if (_reloads > 0) {
+      // One is on its way.
+    } else if (pending != null) {
       _enqueue(_ReloadJob(pending, resumed: true));
+    } else if (!await _loaded()) {
+      _enqueue(const _ReloadJob('fresh'));
+    } else if (_isLiveDown()) {
+      _enqueue(const _ReloadJob('resync'));
     } else {
       final loaded = int.tryParse(
         await store.kvGet(StoreKeys.chatLoadedAt) ?? '',
@@ -144,13 +174,41 @@ final class SyncEngine {
     await runPendingFetches();
   }
 
+  /// The channel just went off, or fell back to REST: nothing will arrive
+  /// live, so catch up over REST now (a full load when nothing is held).
+  void liveWentDown() {
+    if (_reloads == 0) _enqueue(const _ReloadJob('resync'));
+  }
+
+  bool _isLiveDown() {
+    try {
+      return liveDown?.call() ?? false;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// A full load finished at least once for this filter.
+  Future<bool> _loaded() async =>
+      await store.kvGet(StoreKeys.tasksServerTime(_filter)) != null;
+
+  /// More than [longGap] since the store last heard from the server: a live
+  /// batch or `synced` ([StoreKeys.lastSyncedMs]), else the last REST walk
+  /// (a1b #10).
   Future<bool> _awayTooLong() async {
-    final raw = await store.kvGet(StoreKeys.tasksServerTime(_filter));
-    final t = microsOf(raw);
-    if (t == null) return false;
     final nowMicros = _nowMs() * 1000;
+    final synced = int.tryParse(
+      await store.kvGet(StoreKeys.lastSyncedMs) ?? '',
+    );
+    final t = synced != null
+        ? synced * 1000
+        : microsOf(await store.kvGet(StoreKeys.tasksServerTime(_filter)));
+    if (t == null) return false;
     return nowMicros - t > longGap.inMicroseconds;
   }
+
+  Future<void> _stampSynced() =>
+      store.kvSet(StoreKeys.lastSyncedMs, '${_nowMs()}');
 
   // --- REST loads ----------------------------------------------------------
 
@@ -158,6 +216,9 @@ final class SyncEngine {
   Future<void> fullLoad() async {
     final listed = <int>{};
     DateTime? serverTime;
+    // Rows the outbox writes while the pages are read are newer than the
+    // walk and are kept (a1b #7).
+    final walkStart = store.nowMicros;
     for (final status in const ['open', 'done']) {
       String? cursor;
       do {
@@ -184,13 +245,14 @@ final class SyncEngine {
       } while (cursor != null);
     }
     await store.transaction(() async {
-      await store.forgetTasksNotIn(listed);
+      await store.forgetTasksNotIn(listed, storedBefore: walkStart);
       if (serverTime != null) {
         await store.kvSet(
           StoreKeys.tasksServerTime(_filter),
           serverTime.toUtc().toIso8601String(),
         );
       }
+      await _stampSynced();
     });
     await _loadChatList();
     final admin = chat.adminKey(0);
@@ -240,10 +302,13 @@ final class SyncEngine {
       rethrow;
     }
     if (serverTime != null) {
-      await store.kvSet(
-        StoreKeys.tasksServerTime(_filter),
-        serverTime.toUtc().toIso8601String(),
-      );
+      await store.transaction(() async {
+        await store.kvSet(
+          StoreKeys.tasksServerTime(_filter),
+          serverTime!.toUtc().toIso8601String(),
+        );
+        await _stampSynced();
+      });
     }
     await _loadChatList();
     final open = openThread;
@@ -286,7 +351,7 @@ final class SyncEngine {
 
   Future<void> _loadChatList() async {
     final list = await chat.conversations();
-    final at = _serverNowMicros();
+    final at = await _serverNowMicros();
     await store.transaction(() async {
       for (final entry in list.entries) {
         await store.putConversation(entry.key, entry.value, at: at);
@@ -300,11 +365,21 @@ final class SyncEngine {
     });
   }
 
-  int _serverNowMicros() => (_nowMs() + (serverOffsetMs?.call() ?? 0)) * 1000;
+  /// Server time now (µs) for stamping a REST copy (R2): the live clock, or
+  /// the last offset the store kept when the channel has no clock yet, so a
+  /// phone clock that runs ahead never makes later events lose (a1b #9).
+  Future<int> _serverNowMicros() async {
+    final offset =
+        serverOffsetMs?.call() ??
+        int.tryParse(await store.kvGet(StoreKeys.serverOffsetMs) ?? '') ??
+        0;
+    return (_nowMs() + offset) * 1000;
+  }
 
   // --- the job queue -------------------------------------------------------
 
   void _enqueue(_Job job) {
+    if (job is _ReloadJob) _reloads++;
     _queue.add(job);
     if (!_draining) {
       _draining = true;
@@ -336,9 +411,59 @@ final class SyncEngine {
   }
 
   Future<void> _runBatch(List<_Job> batch) async {
-    final reload = batch.whereType<_ReloadJob>().lastOrNull;
+    final reloads = batch.whereType<_ReloadJob>().length;
+    try {
+      await _runJobs(batch);
+    } finally {
+      _reloads -= reloads;
+    }
+  }
+
+  Future<void> _runJobs(List<_Job> batch) async {
+    var reload = batch.whereType<_ReloadJob>().lastOrNull;
     final follow = <String>[];
+    final live = batch.any(
+      (j) => j is _EventJob || j is _CursorJob || j is _SyncedJob,
+    );
     // 1. Events, cursors and the reload marker in one transaction.
+    try {
+      await _writeBatch(batch, reload, follow, live: live);
+    } on Object catch (e, st) {
+      // Rolled back: these events are not in the store and the cursor did
+      // not move, but the channel's cursor did. Catch up over REST and let
+      // the channel resume from the stored cursor (a1b #21).
+      if (!batch.any((j) => j is _EventJob || j is _CursorJob)) rethrow;
+      onError?.call(e, st);
+      follow.clear();
+      onBatchFailed?.call();
+      reload ??= const _ReloadJob('resync', resumed: true);
+    }
+    // 2. Reloads the events asked for (`fetch: true`), outside the
+    //    transaction: they are network calls and R2-checked when they land.
+    //    Written down first, so a kill here runs them at the next start.
+    if (follow.isNotEmpty) await runPendingFetches();
+    // 3. The reload, then the marker goes.
+    if (reload != null) {
+      if (reload.reason == 'fresh') {
+        await fullLoad();
+      } else {
+        await resync();
+      }
+      await store.kvSet(StoreKeys.reloadPending, null);
+    }
+    // 4. After `synced`: unread counts over REST (core §3.8).
+    if (batch.any((j) => j is _SyncedJob || j is _ChatListJob) &&
+        reload == null) {
+      await _loadChatList();
+    }
+  }
+
+  Future<void> _writeBatch(
+    List<_Job> batch,
+    _ReloadJob? reload,
+    List<String> follow, {
+    required bool live,
+  }) async {
     await store.transaction(() async {
       if (reload != null && !reload.resumed) {
         await store.kvSet(StoreKeys.reloadPending, reload.reason);
@@ -365,25 +490,8 @@ final class SyncEngine {
       if (offset != null) {
         await store.kvSet(StoreKeys.serverOffsetMs, '$offset');
       }
+      if (live) await _stampSynced();
     });
-    // 2. Reloads the events asked for (`fetch: true`), outside the
-    //    transaction: they are network calls and R2-checked when they land.
-    //    Written down first, so a kill here runs them at the next start.
-    if (follow.isNotEmpty) await runPendingFetches();
-    // 3. The reload, then the marker goes.
-    if (reload != null) {
-      if (reload.reason == 'fresh') {
-        await fullLoad();
-      } else {
-        await resync();
-      }
-      await store.kvSet(StoreKeys.reloadPending, null);
-    }
-    // 4. After `synced`: unread counts over REST (core §3.8).
-    if (batch.any((j) => j is _SyncedJob || j is _ChatListJob) &&
-        reload == null) {
-      await _loadChatList();
-    }
   }
 
   // --- event rules (core §3.7, §3.8; tasks §8) -----------------------------
@@ -452,7 +560,11 @@ final class SyncEngine {
         } else {
           await store.putChatLine(key, line, eventAt: at, eventId: eventId);
         }
-        await _confirmRef(data['client_ref']);
+        await _confirmRef(
+          data['client_ref'],
+          key,
+          line == null ? id('line_id') : _idOf(line),
+        );
       case 'chat.message.deleted':
         final convId = id('conversation_id');
         final lineId = id('line_id');
@@ -489,7 +601,11 @@ final class SyncEngine {
         } else {
           await store.putAdminLine(key, message, eventAt: at, eventId: eventId);
         }
-        await _confirmRef(data['client_ref']);
+        await _confirmRef(
+          data['client_ref'],
+          key,
+          message == null ? id('message_id') : _idOf(message),
+        );
       case 'admin_chat.message.deleted':
         final memberId = id('member_id') ?? 0;
         final messageId = id('message_id');
@@ -556,9 +672,13 @@ final class SyncEngine {
   }
 
   /// The echo of an optimistic bubble: the line is on the server, so the
-  /// bubble and its outbox op go.
-  Future<void> _confirmRef(Object? clientRef) async {
+  /// bubble and its outbox op go, and the line answers that op only.
+  Future<void> _confirmRef(Object? clientRef, String key, int? lineId) async {
     if (clientRef is! String || clientRef.isEmpty) return;
+    final pending = await store.pendingLine(clientRef);
+    if (pending != null && lineId != null) {
+      await store.raiseOutboxFloor(key, lineId);
+    }
     await store.removePendingLine(clientRef);
     await store.db.customStatement(
       "DELETE FROM outbox WHERE kind IN ('chat_line', 'admin_line') AND "
@@ -663,7 +783,7 @@ final class SyncEngine {
 
   Future<void> _fetchConversation(String key) async {
     final json = await chat.conversation(key);
-    final at = _serverNowMicros();
+    final at = await _serverNowMicros();
     if (json == null) {
       await store.removeConversation(key, at: at);
     } else {

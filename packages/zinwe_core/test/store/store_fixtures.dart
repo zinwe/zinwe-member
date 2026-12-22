@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -138,6 +139,19 @@ final class GateAdapter implements HttpClientAdapter {
       requests.where((r) => r.method == method && r.path == path).toList();
 }
 
-/// A connect failure: the request never reached the server.
-Never offline(RequestOptions o) =>
-    throw DioException.connectionError(requestOptions: o, reason: 'offline');
+/// A connect failure: the connection never opened, so the request never
+/// reached the server (Dio wraps the SocketException as connectionError).
+Never offline(RequestOptions o) => throw DioException.connectionError(
+  requestOptions: o,
+  reason: 'offline',
+  error: const SocketException('Network is unreachable'),
+);
+
+/// The connection dropped after the request went out: it may have landed.
+Never dropped(RequestOptions o) => throw DioException.connectionError(
+  requestOptions: o,
+  reason: 'Connection closed before full header was received',
+  error: const HttpException(
+    'Connection closed before full header was received',
+  ),
+);

@@ -4,8 +4,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:drift/drift.dart';
+import 'package:drift/isolate.dart' show DriftRemoteException;
 import 'package:drift/native.dart';
-import 'package:sqlite3/sqlite3.dart' show Database;
+import 'package:sqlite3/sqlite3.dart' show Database, SqliteException;
 
 import '../storage/key_value_store.dart';
 import 'schema.dart';
@@ -63,14 +64,24 @@ final class StoreKeeper {
   /// with its key (a broken file, a lost key) is a cache: it is deleted and
   /// a fresh one made. If even a fresh encrypted file fails (no SQLCipher in
   /// this build), the store runs in memory and nothing is written to disk.
+  ///
+  /// A failure that says nothing about the file (the Keystore did not
+  /// answer, disk full, an I/O error, a locked file) deletes nothing: the
+  /// store runs in memory for this run and the next start tries the file
+  /// again, so unsent outbox ops survive (a1b #8, #19).
   Future<OpenedStore> open() async {
     final dir = await _directory();
-    var record = await _readRecord();
+    final read = await _readRecord();
+    if (read.failed) return _inMemory();
+    var record = read.record;
     if (record != null) {
-      final db = await _tryOpen(File(_path(dir, record.file)), record.key);
-      if (db != null) {
+      final file = File(_path(dir, record.file));
+      try {
+        final db = await _tryOpen(file, record.key);
         await _sweep(dir, keep: record.file);
         return OpenedStore(_open = db, persistent: true);
+      } on Object catch (e) {
+        if (!fileIsBad(e)) return _inMemory();
       }
       await _deleteFiles(dir, record.file);
     }
@@ -80,13 +91,41 @@ final class StoreKeeper {
     );
     await _writeRecord(record);
     await _sweep(dir, keep: record.file);
-    final db = await _tryOpen(File(_path(dir, record.file)), record.key);
-    if (db != null) return OpenedStore(_open = db, persistent: true);
+    try {
+      final db = await _tryOpen(File(_path(dir, record.file)), record.key);
+      return OpenedStore(_open = db, persistent: true);
+    } on Object {
+      // A fresh file holds nothing yet: drop it whatever went wrong.
+    }
     await _deleteFiles(dir, record.file);
     await _deleteRecord();
-    final memory = ZinweDatabase(NativeDatabase.memory());
-    return OpenedStore(_open = memory, persistent: false);
+    return _inMemory();
   }
+
+  OpenedStore _inMemory() => OpenedStore(
+    _open = ZinweDatabase(NativeDatabase.memory()),
+    persistent: false,
+  );
+
+  /// True when [error] from opening a file means the file itself cannot be
+  /// read with its key: the cipher check failed (wrong key, no SQLCipher)
+  /// or SQLite says it is not a database / corrupt. Anything else (I/O,
+  /// full disk, busy, an isolate that did not start) is passing.
+  static bool fileIsBad(Object error) {
+    var cause = error;
+    for (var i = 0; i < 4 && cause is DriftRemoteException; i++) {
+      cause = cause.remoteCause;
+    }
+    if (cause is StateError) return true; // encryptSetup's cipher check
+    if (cause is SqliteException) {
+      final code = cause.resultCode;
+      return code == _sqliteNotADb || code == _sqliteCorrupt;
+    }
+    return false;
+  }
+
+  static const int _sqliteCorrupt = 11;
+  static const int _sqliteNotADb = 26;
 
   /// Closes and deletes the session's database and its key. Never throws:
   /// a file that cannot be deleted now is an orphan the next [open] or
@@ -101,7 +140,7 @@ final class StoreKeeper {
         // Already closed.
       }
     }
-    final record = await _readRecord();
+    final record = (await _readRecord()).record;
     await _deleteRecord();
     try {
       final dir = await _directory();
@@ -112,7 +151,8 @@ final class StoreKeeper {
     }
   }
 
-  Future<ZinweDatabase?> _tryOpen(File file, String key) async {
+  /// Opens [file]; throws what the open threw.
+  Future<ZinweDatabase> _tryOpen(File file, String key) async {
     final db = ZinweDatabase(_opener(file, key));
     try {
       // Forces the open: the key, the SQLCipher check and the schema.
@@ -124,17 +164,23 @@ final class StoreKeeper {
       } on Object {
         // Never opened.
       }
-      return null;
+      rethrow;
     }
   }
 
-  Future<_StoreRecord?> _readRecord() async {
+  /// The record, none (`record` null), or `failed` when secure storage
+  /// could not be read: then nobody knows which file is the session's.
+  Future<({_StoreRecord? record, bool failed})> _readRecord() async {
     final String? raw;
     try {
       raw = await _secure.read(recordKey);
     } on Object {
-      return null;
+      return (record: null, failed: true);
     }
+    return (record: _parseRecord(raw), failed: false);
+  }
+
+  static _StoreRecord? _parseRecord(String? raw) {
     if (raw == null) return null;
     try {
       final v = jsonDecode(raw);

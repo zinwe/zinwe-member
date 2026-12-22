@@ -17,13 +17,20 @@ void main() {
     store = memoryStore(nowMicros: () => nowMs * 1000);
   });
 
-  SyncEngine engineOver(FnAdapter adapter, {List<Object>? errors}) {
+  SyncEngine engineOver(
+    HttpClientAdapter adapter, {
+    List<Object>? errors,
+    bool Function()? liveDown,
+    void Function()? onBatchFailed,
+  }) {
     final apis = Apis(adapter);
     final engine = SyncEngine(
       store: store,
       tasks: apis.tasks,
       chat: apis.chat,
       nowMs: () => nowMs,
+      liveDown: liveDown,
+      onBatchFailed: onBatchFailed,
       onError: (e, _) => errors?.add(e),
     );
     addTearDown(engine.dispose);
@@ -332,6 +339,8 @@ void main() {
     await engine.idle;
     expect((await store.line('g7', 55))!.body, 'On my way');
     expect(await store.pendingLines('g7'), isEmpty);
+    // That line answered this op: a later lost "On my way" never takes it.
+    expect(await store.outboxFloor('g7'), 55);
     expect(await outbox.ops(), isEmpty);
     expect(hints, ['work.changed']);
   });
@@ -343,5 +352,171 @@ void main() {
     await engine.idle;
     expect(calls(adapter), contains('GET /api/member/chat/'));
     expect(await store.kvGet(StoreKeys.chatLoadedAt), '$nowMs');
+  });
+
+  group('a1b review', () {
+    List<String?> since(FnAdapter a) => [
+      for (final r in a.requests)
+        if (r.path == '/api/tasks/')
+          r.queryParameters['changed_since'] as String?,
+    ];
+
+    test('#1 #13: nothing loaded yet → start runs a full load whatever the '
+        'channel says (live off: no `fresh` ever comes)', () async {
+      final adapter = FnAdapter(server);
+      await engineOver(adapter, liveDown: () => true).start();
+      expect([for (final t in await store.tasks()) t.id]..sort(), [1, 2, 3]);
+      expect(
+        await store.kvGet(StoreKeys.tasksServerTime('scope=all')),
+        isNotNull,
+      );
+      expect(await store.kvGet(StoreKeys.reloadPending), isNull);
+    });
+
+    test('#1 #13: loaded, live off or on REST fallback → start, foreground '
+        'and the channel going off each walk changed_since', () async {
+      await store.kvSet(
+        StoreKeys.tasksServerTime('scope=all'),
+        '2026-12-22T05:00:00Z',
+      );
+      var down = false;
+      final adapter = FnAdapter(server);
+      final engine = engineOver(adapter, liveDown: () => down);
+      await engine.start();
+      expect(since(adapter), isEmpty, reason: 'live on, recent: nothing');
+      down = true;
+      await engine.start();
+      expect(since(adapter), hasLength(1));
+      await engine.foreground();
+      expect(since(adapter), hasLength(2));
+      engine.liveWentDown();
+      await engine.idle;
+      expect(since(adapter), hasLength(3));
+      expect(since(adapter).toSet(), {isNotNull});
+    });
+
+    test('#7: a task the outbox writes while a full load walks its pages '
+        'is kept (not tombstoned)', () async {
+      await store.putTask(taskJson(99, 1));
+      final adapter = GateAdapter((o) async {
+        if (o.path == '/api/tasks/' &&
+            o.queryParameters['status'] == 'open' &&
+            o.queryParameters['cursor'] == null) {
+          // The outbox's answer lands mid-walk.
+          nowMs += 1000;
+          await store.putTask(taskJson(50, 1));
+        }
+        return server(o);
+      });
+      final engine = engineOver(adapter)..onNote(const ReloadNote('fresh'));
+      await engine.idle;
+      expect([for (final t in await store.tasks()) t.id]..sort(), [
+        1,
+        2,
+        3,
+        50,
+      ]);
+      expect(await store.task(99), isNull);
+    });
+
+    test('#9: REST copies use the stored server offset when the channel has '
+        'no clock; the list sorts by its last line, pinned first', () async {
+      // The phone runs 10 minutes ahead of the server.
+      await store.kvSet(StoreKeys.serverOffsetMs, '-600000');
+      final adapter = FnAdapter((o) {
+        if (o.path == '/api/member/chat/') {
+          return (
+            200,
+            [
+              {
+                ...conversationJson(7),
+                'last_message_at': '2026-12-22T05:00:00Z',
+              },
+              {
+                ...conversationJson(8),
+                'last_message_at': '2026-12-22T05:30:00Z',
+              },
+              {
+                ...conversationJson(9),
+                'pinned': true,
+                'last_message_at': '2026-12-21T05:00:00Z',
+              },
+            ],
+          );
+        }
+        return server(o);
+      });
+      final engine = engineOver(adapter)
+        ..onNote(const SyncedNote(0, LiveMode.ws));
+      await engine.idle;
+      expect((await store.conversations()).map((c) => c.key), [
+        'g9',
+        'g8',
+        'g7',
+      ]);
+      expect((await store.conversation('g7'))!.heldAt, (nowMs - 600000) * 1000);
+      // A removal stamped with server time 5 min ago still wins.
+      engine.onNote(
+        EventNote(
+          event('501', 'chat.conversation.removed', {
+            'conversation_id': 7,
+          }, at: '2026-12-22T05:55:00Z'),
+          replay: false,
+        ),
+      );
+      await engine.idle;
+      expect((await store.conversations()).map((c) => c.key), ['g9', 'g8']);
+    });
+
+    test('#10: the 48 h gap counts from the last time the store heard from '
+        'the server, not from the last REST walk', () async {
+      await store.kvSet(
+        StoreKeys.tasksServerTime('scope=all'),
+        '2026-12-19T06:00:00Z',
+      );
+      final adapter = FnAdapter(server);
+      final engine = engineOver(adapter)
+        ..onCursor(const StoredCursor(subject: 'm34', cursor: '700'));
+      await engine.idle;
+      expect(await store.kvGet(StoreKeys.lastSyncedMs), '$nowMs');
+      await engine.start();
+      expect(since(adapter), isEmpty);
+      nowMs += const Duration(hours: 49).inMilliseconds;
+      await engine.start();
+      expect(since(adapter), hasLength(1));
+    });
+
+    test('#21: a batch that cannot be written: its cursor is not stored, '
+        'the channel is told and a resync catches up', () async {
+      await store.kvSet(
+        StoreKeys.tasksServerTime('scope=all'),
+        '2026-12-22T05:00:00Z',
+      );
+      await store.writeCursor(const StoredCursor(subject: 'm34', cursor: '10'));
+      await store.db.customStatement(
+        'CREATE TRIGGER no_seen BEFORE INSERT ON seen_events '
+        "BEGIN SELECT RAISE(ABORT, 'disk said no'); END",
+      );
+      var told = 0;
+      final errors = <Object>[];
+      final adapter = FnAdapter(server);
+      final engine =
+          engineOver(adapter, errors: errors, onBatchFailed: () => told++)
+            ..onNote(
+              EventNote(
+                event('11', 'task.upsert', {
+                  'task_id': 5,
+                  'task': taskJson(5, 2),
+                }),
+                replay: false,
+              ),
+            )
+            ..onCursor(const StoredCursor(subject: 'm34', cursor: '11'));
+      await engine.idle;
+      expect(told, 1);
+      expect(describeStoreError(errors.first), 'SqliteException(1811)');
+      expect((await store.readCursor())!.cursor, '10');
+      expect(since(adapter), ['2026-12-22T05:00:00.000Z']);
+    });
   });
 }

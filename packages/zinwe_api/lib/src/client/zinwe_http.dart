@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 
 import 'api_error.dart';
 import 'app_identity.dart';
+import 'connect_phase.dart';
 import 'interceptors.dart';
 import 'retry_policy.dart';
 
@@ -239,7 +240,11 @@ ApiError mapDioException(DioException e) {
     case DioExceptionType.transformTimeout:
       return NetworkError(NetworkFailure.timeout, cause: e);
     case DioExceptionType.connectionError:
-      return NetworkError(NetworkFailure.offline, cause: e);
+      return NetworkError(
+        NetworkFailure.offline,
+        cause: e,
+        beforeSend: failedBeforeSend(e.error),
+      );
     case DioExceptionType.cancel:
       return NetworkError(NetworkFailure.cancelled, cause: e);
     case DioExceptionType.badCertificate:

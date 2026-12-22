@@ -14,6 +14,8 @@ import 'package:zinwe_core/zinwe_core.dart';
 import 'store_fixtures.dart';
 
 void main() {
+  group('a1b review', _a1b);
+
   var nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
   late LocalStore store;
 
@@ -123,6 +125,8 @@ void main() {
     await outbox.run();
     op = (await outbox.ops()).single;
     expect((op.attempts, op.nextTryAt), (2, nowMs + 4000));
+    // It never left the phone: no read before the next try.
+    expect(adapter.requests.where((r) => r.method == 'GET'), isEmpty);
   });
 
   test('429 waits the retry_after the server gave', () async {
@@ -205,7 +209,11 @@ void main() {
     'not sent for 24 hours → failed, "Tap to retry"; a retry sends it',
     () async {
       var up = false;
-      final adapter = GateAdapter((o) async => up ? echoLine(o) : offline(o));
+      final adapter = GateAdapter((o) async {
+        if (!up) return offline(o);
+        if (o.method == 'GET') return (200, <Object?>[]);
+        return echoLine(o);
+      });
       final outbox = outboxOver(adapter);
       final notices = <OutboxNotice>[];
       final sub = outbox.notices.listen(notices.add);
@@ -229,6 +237,8 @@ void main() {
 
       await outbox.retry(op.opId);
       await outbox.run();
+      // It went out once before (answer unknown): the thread is read first.
+      expect(adapter.sent('GET', '/api/member/chat/7/messages/'), hasLength(1));
       final posts = adapter.sent('POST', '/api/member/chat/7/messages/');
       expect(bodyOf(posts.last)['client_ref'], ref);
       expect(await outbox.ops(), isEmpty);
@@ -412,5 +422,499 @@ void main() {
       expect(bodyOf(post)['client_id'], clientId);
       expect(await store2.task(6), isNotNull);
     });
+
+    test('a1b #2: the read before a retry fails offline or throttled → the '
+        'op stays unsure and is never sent blind', () async {
+      final store2 = await killWhileOut(
+        (o) => o.taskAction(5, 'done', heldRev: 3),
+      );
+      var mode = 'offline';
+      final adapter = GateAdapter((o) async {
+        if (mode == 'offline') return offline(o);
+        if (mode == 'throttled') {
+          return (429, {'code': 'throttled', 'retry_after': 5});
+        }
+        return (
+          200,
+          taskJson(
+            5,
+            4,
+            status: 'review',
+            extra: {
+              'me': {'member_id': 4},
+              'people': [
+                {'member_id': 4, 'done_at': '2026-12-22T06:00:01Z'},
+              ],
+            },
+          ),
+        );
+      });
+      final outbox = outboxOver(adapter, on: store2);
+      await outbox.run();
+      expect((await outbox.ops()).single.state, OutboxState.unsure);
+      mode = 'throttled';
+      nowMs += 60000;
+      await outbox.run();
+      final op = (await outbox.ops()).single;
+      expect((op.state, op.nextTryAt), (OutboxState.unsure, nowMs + 5000));
+      mode = 'online';
+      nowMs += 5000;
+      await outbox.run();
+      expect(adapter.sent('POST', '/api/tasks/5/action/'), isEmpty);
+      expect(adapter.sent('GET', '/api/tasks/5/'), hasLength(3));
+      expect(await outbox.ops(), isEmpty);
+    });
+
+    test('a1b #6: a tick that landed (the step reads done) is not sent '
+        'twice', () async {
+      final store2 = await killWhileOut(
+        (o) => o.taskAction(5, 'tick', extra: {'step_id': 11}, heldRev: 3),
+      );
+      final adapter = GateAdapter(
+        (o) async => (
+          200,
+          taskJson(
+            5,
+            4,
+            status: 'progress',
+            extra: {
+              'me': {'member_id': 4},
+              'steps': [
+                {'id': 11, 'title': 'Tiles', 'done': true},
+              ],
+            },
+          ),
+        ),
+      );
+      final outbox = outboxOver(adapter, on: store2);
+      await outbox.run();
+      expect(adapter.sent('POST', '/api/tasks/5/action/'), isEmpty);
+      expect(await outbox.ops(), isEmpty);
+    });
+
+    test('a1b #15: a teammate finishing in the window does not count as '
+        'mine: the done goes out', () async {
+      final store2 = await killWhileOut(
+        (o) => o.taskAction(5, 'done', heldRev: 3),
+      );
+      final adapter = GateAdapter((o) async {
+        if (o.method == 'GET') {
+          return (
+            200,
+            taskJson(
+              5,
+              4,
+              status: 'progress',
+              extra: {
+                'me': {'member_id': 4},
+                'people': [
+                  {'member_id': 4, 'done_at': null},
+                  {'member_id': 9, 'done_at': '2026-12-22T06:00:01Z'},
+                ],
+                'activity': [
+                  {
+                    'by': 'member',
+                    'member_id': 9,
+                    'action': 'finished',
+                    'at': '2026-12-22T06:00:01Z',
+                  },
+                ],
+              },
+            ),
+          );
+        }
+        return (200, taskJson(5, 5, status: 'review'));
+      });
+      final outbox = outboxOver(adapter, on: store2);
+      await outbox.run();
+      expect(adapter.sent('POST', '/api/tasks/5/action/'), hasLength(1));
+      expect(await outbox.ops(), isEmpty);
+    });
+
+    test('a1b #16: a retry after 24 hours still finds a line that landed '
+        'before it (the window starts at the bubble)', () async {
+      final store2 = await killWhileOut((o) => o.sendLine('g7', 'late'));
+      final notices = <OutboxNotice>[];
+      final down = outboxOver(GateAdapter((o) async => offline(o)), on: store2);
+      final sub = down.notices.listen(notices.add);
+      addTearDown(sub.cancel);
+      nowMs += const Duration(hours: 25).inMilliseconds;
+      await down.run();
+      await pumpEventQueue();
+      final op = (await down.ops()).single;
+      expect(op.state, OutboxState.failed);
+      await down.retry(op.opId);
+
+      final adapter = GateAdapter((o) async {
+        if (o.method == 'GET') {
+          return (
+            200,
+            [lineJson(70, body: 'late', at: '2026-12-22T06:00:01Z')],
+          );
+        }
+        return echoLine(o);
+      });
+      final outbox = outboxOver(adapter, on: store2, self: () async => 4);
+      await outbox.run();
+      expect(adapter.sent('POST', '/api/member/chat/7/messages/'), isEmpty);
+      expect((await store2.line('g7', 70))!.body, 'late');
+      expect(await outbox.ops(), isEmpty);
+    });
+  });
+}
+
+void _a1b() {
+  var nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
+  late LocalStore store;
+
+  setUp(() {
+    nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
+    store = memoryStore(nowMicros: () => nowMs * 1000);
+  });
+
+  Outbox outboxOver(GateAdapter adapter, {Future<int?> Function()? self}) {
+    final apis = Apis(adapter);
+    final outbox = Outbox(
+      store: store,
+      chat: apis.chat,
+      tasks: apis.tasks,
+      selfMemberId: self,
+      nowMs: () => nowMs,
+      autoRun: false,
+    );
+    addTearDown(outbox.dispose);
+    return outbox;
+  }
+
+  Map<String, Object?> bodyOf(RequestOptions o) =>
+      (o.data is String ? jsonDecode(o.data as String) : o.data)
+          as Map<String, Object?>;
+
+  const justNow = '2026-12-22T06:00:01Z';
+
+  List<String> trail(GateAdapter a) => [
+    for (final r in a.requests) '${r.method} ${r.path}',
+  ];
+
+  test('#3: a POST whose connection dropped after it went out is read '
+      'before it goes again', () async {
+    var posts = 0;
+    final adapter = GateAdapter((o) async {
+      if (o.method == 'GET') {
+        return (
+          200,
+          taskJson(
+            5,
+            3,
+            extra: {
+              'me': {'member_id': 4},
+            },
+          ),
+        );
+      }
+      if (posts++ == 0) return dropped(o);
+      return (200, taskJson(5, 4, status: 'progress'));
+    });
+    final outbox = outboxOver(adapter);
+    await outbox.taskAction(5, 'start', heldRev: 3);
+    await outbox.run();
+    expect((await outbox.ops()).single.state, OutboxState.unsure);
+    nowMs += 2000;
+    await outbox.run();
+    expect(trail(adapter), [
+      'POST /api/tasks/5/action/',
+      'GET /api/tasks/5/',
+      'POST /api/tasks/5/action/',
+    ]);
+    expect(await outbox.ops(), isEmpty);
+  });
+
+  test('#4 #17: two offline edits of one task: the second carries the rev '
+      'the first returned; no "Changed on another device"', () async {
+    var held = 3;
+    final adapter = GateAdapter((o) async {
+      final b = bodyOf(o);
+      if (b['if_rev'] != held) {
+        return (409, {'code': 'conflict', 'task': taskJson(5, held)});
+      }
+      held++;
+      return (200, taskJson(5, held, extra: {'title': b['title']}));
+    });
+    final outbox = outboxOver(adapter);
+    final notices = <OutboxNotice>[];
+    final sub = outbox.notices.listen(notices.add);
+    addTearDown(sub.cancel);
+    await outbox.editTask(5, {'title': 'A'}, ifRev: 3);
+    await outbox.editTask(5, {'title': 'B'}, ifRev: 3);
+    await outbox.run();
+    await pumpEventQueue();
+    expect([for (final r in adapter.requests) bodyOf(r)['if_rev']], [3, 4]);
+    expect(notices, isEmpty);
+    expect((await store.task(5))!.title, 'B');
+    expect(await outbox.ops(), isEmpty);
+  });
+
+  test('#4: an edit held back by a 5xx is not overtaken by a later edit of '
+      'the same task', () async {
+    var held = 3;
+    var fail = true;
+    final adapter = GateAdapter((o) async {
+      if (o.method == 'GET') return (200, taskJson(5, held));
+      if (fail) return (503, {'detail': 'Busy'});
+      final b = bodyOf(o);
+      if (b['if_rev'] != held) return (409, {'code': 'conflict'});
+      held++;
+      return (200, taskJson(5, held, extra: {'title': b['title']}));
+    });
+    final outbox = outboxOver(adapter);
+    await outbox.editTask(5, {'title': 'A'}, ifRev: 3);
+    await outbox.editTask(5, {'title': 'B'}, ifRev: 3);
+    await outbox.run();
+    expect(adapter.sent('PATCH', '/api/tasks/5/'), hasLength(1));
+    fail = false;
+    nowMs += 2000;
+    await outbox.run();
+    expect(
+      [
+        for (final r in adapter.sent('PATCH', '/api/tasks/5/'))
+          '${bodyOf(r)['title']}@${bodyOf(r)['if_rev']}',
+      ],
+      ['A@3', 'A@3', 'B@4'],
+    );
+    expect((await store.task(5))!.title, 'B');
+  });
+
+  test('#5 #16: an earlier own "ok" is never taken for a lost one', () async {
+    var posts = 0;
+    final adapter = GateAdapter((o) async {
+      if (o.method == 'GET') {
+        return (200, [lineJson(100, body: 'ok', at: justNow)]);
+      }
+      posts++;
+      if (posts == 2) return dropped(o);
+      return (201, lineJson(posts == 1 ? 100 : 101, body: 'ok', at: justNow));
+    });
+    final outbox = outboxOver(adapter, self: () async => 4);
+    await outbox.sendLine('g7', 'ok');
+    await outbox.sendLine('g7', 'ok');
+    await outbox.run();
+    expect(posts, 2);
+    nowMs += 2000;
+    await outbox.run();
+    expect(posts, 3, reason: 'line 100 answered the first op');
+    expect([for (final l in await store.lines('g7')) l.id], [101, 100]);
+    expect(await outbox.ops(), isEmpty);
+  });
+
+  for (final (name, line, self, sentAgain) in [
+    (
+      'the server trimmed the text: still found',
+      lineJson(77, at: justNow),
+      4,
+      false,
+    ),
+    (
+      'another op echoed on it: not ours',
+      lineJson(77, clientRef: 'someone-else', at: justNow),
+      4,
+      true,
+    ),
+    (
+      'own id unknown: text alone never counts',
+      lineJson(77, at: justNow),
+      null,
+      true,
+    ),
+  ]) {
+    test('#5 #16: a lost line, $name', () async {
+      var posts = 0;
+      final adapter = GateAdapter((o) async {
+        if (o.method == 'GET') return (200, [line]);
+        if (posts++ == 0) return dropped(o);
+        return (201, lineJson(78));
+      });
+      final outbox = outboxOver(adapter, self: () async => self);
+      await outbox.sendLine('g7', 'hi\n');
+      await outbox.run();
+      nowMs += 2000;
+      await outbox.run();
+      expect(posts, sentAgain ? 2 : 1);
+      expect(await outbox.ops(), isEmpty);
+    });
+  }
+
+  test('#16: a busy chat: the lost line is found on an older page', () async {
+    var posts = 0;
+    final adapter = GateAdapter((o) async {
+      if (o.method == 'GET') {
+        final before = o.queryParameters['before'];
+        if (before == null) {
+          return (
+            200,
+            [
+              for (var id = 200; id < 203; id++)
+                lineJson(id, memberId: 9, at: '2026-12-22T06:00:30Z'),
+            ],
+          );
+        }
+        expect(before, 200);
+        return (200, [lineJson(150, body: 'Reached the site', at: justNow)]);
+      }
+      posts++;
+      return dropped(o);
+    });
+    final outbox = outboxOver(adapter, self: () async => 4);
+    await outbox.sendLine('g7', 'Reached the site');
+    await outbox.run();
+    nowMs += 2000;
+    await outbox.run();
+    expect(posts, 1);
+    expect(adapter.sent('GET', '/api/member/chat/7/messages/'), hasLength(2));
+    expect((await store.line('g7', 150))!.body, 'Reached the site');
+    expect(await outbox.ops(), isEmpty);
+  });
+
+  group('#6 #15: which activity says an action landed', () {
+    final since = DateTime.utc(2026, 12, 22, 5, 58).microsecondsSinceEpoch;
+    Map<String, Object?> task({
+      List<Map<String, Object?>> activity = const [],
+      List<Map<String, Object?>> people = const [],
+      List<Map<String, Object?>> steps = const [],
+    }) => {
+      'id': 5,
+      'rev': 4,
+      'activity': activity,
+      'people': people,
+      'steps': steps,
+    };
+    Map<String, Object?> row(
+      String action, {
+      int member = 4,
+      String note = '',
+    }) => {
+      'by': 'member',
+      'member_id': member,
+      'action': action,
+      'note': note,
+      'at': '2026-12-22T06:00:01Z',
+    };
+    bool landed(
+      Map<String, Object?> t,
+      String action, [
+      Map<String, Object?> payload = const {},
+    ]) => Outbox.actionLanded(
+      t,
+      action: action,
+      payload: payload,
+      me: 4,
+      since: since,
+    );
+
+    test('the backend words: tick → step_done, finish → finished, start → '
+        'started, accept → accepted', () {
+      expect(landed(task(activity: [row('step_done')]), 'tick'), isTrue);
+      expect(landed(task(activity: [row('step_undone')]), 'untick'), isTrue);
+      expect(landed(task(activity: [row('finished')]), 'finish'), isTrue);
+      expect(landed(task(activity: [row('done')]), 'finish'), isTrue);
+      expect(landed(task(activity: [row('started')]), 'start'), isTrue);
+      expect(landed(task(activity: [row('accepted')]), 'accept'), isTrue);
+      expect(landed(task(activity: [row('tick')]), 'tick'), isFalse);
+    });
+
+    test('state wins where there is one: a ticked step, my done_at', () {
+      final ticked = task(
+        steps: [
+          {'id': 11, 'done': true},
+        ],
+      );
+      expect(landed(ticked, 'tick', {'step_id': 11}), isTrue);
+      expect(landed(ticked, 'untick', {'step_id': 11}), isFalse);
+      final finished = task(
+        people: [
+          {'member_id': 4, 'done_at': '2026-12-22T06:00:01Z'},
+        ],
+      );
+      expect(landed(finished, 'finish'), isTrue);
+    });
+
+    test("a teammate's row, an old row, an undone row or another note never "
+        'count', () {
+      expect(landed(task(activity: [row('done', member: 9)]), 'done'), isFalse);
+      expect(
+        landed(
+          task(
+            activity: [
+              {...row('done'), 'at': '2026-12-22T05:00:00Z'},
+            ],
+          ),
+          'done',
+        ),
+        isFalse,
+      );
+      expect(
+        landed(
+          task(
+            activity: [
+              {...row('done'), 'undone_at': '2026-12-22T06:00:05Z'},
+            ],
+          ),
+          'done',
+        ),
+        isFalse,
+      );
+      expect(
+        landed(task(activity: [row('note', note: 'Other')]), 'note', {
+          'note': 'Mine',
+        }),
+        isFalse,
+      );
+      expect(
+        landed(task(activity: [row('note', note: 'Mine')]), 'note', {
+          'note': 'Mine',
+        }),
+        isTrue,
+      );
+    });
+  });
+
+  test('#10: a task op not sent for 24 hours goes, with a notice (nothing '
+      'is left in the table)', () async {
+    final outbox = outboxOver(GateAdapter((o) async => offline(o)));
+    final notices = <OutboxNotice>[];
+    final sub = outbox.notices.listen(notices.add);
+    addTearDown(sub.cancel);
+    await outbox.taskAction(5, 'done', heldRev: 3);
+    await outbox.run();
+    nowMs += const Duration(hours: 25).inMilliseconds;
+    await outbox.run();
+    await pumpEventQueue();
+    expect(await outbox.ops(), isEmpty);
+    expect(notices.single.kind, OutboxNoticeKind.failed);
+    expect(notices.single.taskId, 5);
+    expect(
+      notices.single.message,
+      "Not sent for a day, so that change wasn't saved.",
+    );
+  });
+
+  test('#18: signed out during a run: the next op never goes out', () async {
+    final gate = Completer<(int, Object?)>();
+    final adapter = GateAdapter(
+      (o) => o.path == '/api/member/chat/7/messages/'
+          ? gate.future
+          : Future.value((201, lineJson(300, body: 'b'))),
+    );
+    final outbox = outboxOver(adapter);
+    await outbox.sendLine('g7', 'a');
+    await outbox.sendLine('g8', 'b');
+    final running = outbox.run();
+    while (adapter.requests.isEmpty) {
+      await pumpEventQueue();
+    }
+    final disposing = outbox.dispose();
+    gate.complete((201, lineJson(299, body: 'a')));
+    await disposing;
+    await running;
+    expect(trail(adapter), ['POST /api/member/chat/7/messages/']);
   });
 }

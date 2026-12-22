@@ -6,6 +6,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_core/testing.dart';
@@ -149,6 +150,7 @@ ProviderContainer makeContainer({
   DeviceDetailsReader? deviceReader,
   StoreKeeper? storeKeeper,
   Stream<List<ConnectivityResult>>? network,
+  List<Override> overrides = const [],
 }) {
   final env = environment ?? testEnvironment;
   final kv = store ?? MemoryKeyValueStore();
@@ -180,6 +182,7 @@ ProviderContainer makeContainer({
       if (clock != null) clockProvider.overrideWithValue(clock),
       if (serverSignOut != null)
         serverSignOutProvider.overrideWithValue(serverSignOut),
+      ...overrides,
     ],
   );
   addTearDown(http.close);

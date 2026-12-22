@@ -6,7 +6,9 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_core/testing.dart';
 import 'package:zinwe_core/zinwe_core.dart';
@@ -18,11 +20,14 @@ Future<(ProviderContainer, FakeLiveServer)> boot({
   MemoryKeyValueStore? store,
   StoreKeeper? keeper,
   Stream<List<ConnectivityResult>>? network,
+  ScriptAdapter? adapter,
+  List<Override> overrides = const [],
 }) async {
   final server = FakeLiveServer();
   final c = makeContainer(
     tokens: MemoryTokenStore(token),
-    adapter: ScriptAdapter(),
+    adapter: adapter ?? ScriptAdapter(),
+    overrides: overrides,
     liveDeps: server.deps(),
     store: store,
     storeKeeper: keeper,
@@ -159,5 +164,114 @@ void main() {
       await settle();
       expect(server.ticketCalls, 0);
     });
+  });
+
+  group('a1b review', () {
+    final logged = <String>[];
+    setUp(() {
+      logged.clear();
+      StoreRuntime.log = logged.add;
+    });
+    tearDown(() => StoreRuntime.log = debugPrint);
+
+    /// Answers a full load: open task 1, done task 2, no chats.
+    ScriptAdapter loads({int times = 1}) {
+      final a = ScriptAdapter();
+      for (var i = 0; i < times; i++) {
+        a
+          ..on('GET', '/api/tasks/', 200, {
+            'results': [
+              {'id': 1, 'rev': 1, 'title': 'Old one', 'status': 'sent'},
+            ],
+            'next_cursor': null,
+            'server_time': '2026-12-22T06:00:00Z',
+          })
+          ..on('GET', '/api/tasks/', 200, {
+            'results': [
+              {'id': 2, 'rev': 1, 'title': 'Done one', 'status': 'done'},
+            ],
+            'next_cursor': null,
+            'server_time': '2026-12-22T06:00:00Z',
+          })
+          ..on('GET', '/api/member/chat/', 200, <Object?>[])
+          ..on('GET', '/api/member/admin-chat/', 200, <Object?>[]);
+      }
+      return a;
+    }
+
+    test('#12: an upgrade moves the MB4 cursor (the channel resumes, never '
+        'says fresh) and still fills the new store over REST', () async {
+      final kv = MemoryKeyValueStore({
+        'zinwe.zinwe.live.cursor': '{"subject":"m34","cursor":"10230"}',
+      });
+      final adapter = loads();
+      final (c, server) = await boot(store: kv, adapter: adapter);
+      expect(server.last!.sent.first['cursor'], '10230');
+      final session = (await c.read(storeRuntimeProvider.notifier).ready())!;
+      await session.engine.idle;
+      await settle();
+      expect([for (final t in await session.store.tasks()) t.id]..sort(), [
+        1,
+        2,
+      ]);
+      expect(await session.store.kvGet(StoreKeys.reloadPending), isNull);
+    });
+
+    test('#1 #13: live switched off for the company → the store walks '
+        'changed_since over REST', () async {
+      final adapter = loads();
+      final (c, server) = await boot(adapter: adapter);
+      final session = (await c.read(storeRuntimeProvider.notifier).ready())!;
+      await session.engine.idle;
+      await settle();
+      expect(await session.store.tasks(), isNotEmpty);
+      bool walked() => adapter
+          .sent('GET', '/api/tasks/')
+          .any((r) => r.queryParameters['changed_since'] != null);
+      expect(walked(), isFalse);
+
+      server.enabled = false;
+      c.read(liveRuntimeProvider.notifier).wake();
+      await settle();
+      await session.engine.idle;
+      expect(c.read(liveRuntimeProvider).phase, LivePhase.off);
+      expect(walked(), isTrue);
+    });
+
+    test('#20: a step of the open/wipe chain that throws never stops a '
+        'later sign-out from wiping', () async {
+      var reads = 0;
+      final kv = MemoryKeyValueStore();
+      final (c, _) = await boot(
+        store: kv,
+        overrides: [
+          chatSourceProvider.overrideWith((ref) {
+            if (reads++ == 0) throw StateError('boom');
+            return const NoChatSource();
+          }),
+        ],
+      );
+      expect(await c.read(storeRuntimeProvider.notifier).ready(), isNull);
+      expect(logged, contains('zinwe store: StateError'));
+      expect(kv.values.containsKey('zinwe.zinwe.store'), isTrue);
+      await c.read(sessionControllerProvider.notifier).signOut();
+      await settle();
+      await c.read(storeRuntimeProvider.notifier).ready();
+      expect(kv.values.containsKey('zinwe.zinwe.store'), isFalse);
+    });
+
+    test(
+      '#14: what the store logs is a type and a code, never a body',
+      () async {
+        final (c, _) = await boot();
+        final session = (await c.read(storeRuntimeProvider.notifier).ready())!;
+        await session.engine.idle;
+        await settle();
+        expect(logged, isNotEmpty);
+        for (final line in logged) {
+          expect(line, matches(RegExp(r'^zinwe store: \w+(\([\w ,.-]*\))?$')));
+        }
+      },
+    );
   });
 }
