@@ -32,16 +32,31 @@ Toolchain: Flutter 3.50.1 · Dart 3.14.0 · AGP 9.3.1 · Kotlin 2.4.20 · Gradle
 | url_launcher | 6.3.3 | app | open the member notice page and the Play Store page (MB2 notice row, MB7 fallback) |
 | dio | 5.11.1 | app (dev) | same pin as zinwe_api; app widget tests script HTTP answers with a `HttpClientAdapter` |
 
+## Added in A1 slot 2 (MB5a, MB5b, MB8, L75)
+
+| Package | Version | Where | Why |
+|---|---|---|---|
+| drift | 2.36.0 | zinwe_core | the offline store (specs/v20.md §6.1–6.4): typed tables, transactions (events + cursor together), watch queries for screens |
+| drift_dev | 2.36.0 | zinwe_core (dev) | drift code generation (`schema.g.dart` committed) |
+| build_runner | 2.17.1 | zinwe_core (dev) | runs drift_dev (same pin as zinwe_api) |
+| sqlite3 | 3.9.3 | zinwe_core | the SQLite drift runs on. Its build hook ships the native library; the root pubspec of each app sets `hooks: user_defines: sqlite3: source: sqlite3mc` (SQLite3 Multiple Ciphers), used in its **SQLCipher 4 scheme** with a 256-bit key from the Keystore. A direct dependency because `encryptSetup` checks the cipher on the raw connection |
+| path_provider | 2.1.7 | zinwe_core | the app's private support folder for the store file |
+| connectivity_plus | 7.3.2 | zinwe_core | L75(1): a network change calls `LiveRuntime.wake()` (core §3.10) and runs the outbox |
+
+Expected by the task but **not** added: **sqlcipher_flutter_libs**. Its last release (0.7.0+eol) is an end-of-life
+stub since package:sqlite3 3.0 moved native libraries to build hooks; the supported way to get SQLCipher-format
+encryption is the `sqlite3mc` hook source above (package:sqlite3 3.9.3 has no `sqlcipher4` source). The file is
+still SQLCipher 4 format (AES-256, HMAC-SHA512 per page); `test/store/store_keeper_test.dart` checks the header is
+not plain SQLite and that `sqlite3mc_config('cipher')` is `sqlcipher`. **zinwe-business must keep the same
+`hooks:` block** in its own pubspec (done on its `v2/mob-core`), or its store finds no cipher and runs in memory.
+
 Not added, on purpose:
 - **web_socket_channel**: the live client (MB4) uses `dart:io` `WebSocket` directly (Android only, one less
   package); the socket sits behind `LiveDeps`, so swapping is one file (`io_live_deps.dart`).
-- **shared_preferences**: the live cursor and install id use the existing `flutter_secure_storage` through
-  `KeyValueStore`; cursor writes are coalesced so the Keystore is not hit per event.
+- **shared_preferences**: the install id and the store's file name + key use the existing
+  `flutter_secure_storage` through `KeyValueStore`. The live cursor moved into the encrypted store (MB5a), written
+  in the same transaction as the events it follows.
 - **uuid**: the install id is a v4 UUID from `Random.secure()` (`uuidV4()` in zinwe_core).
-- **drift**: offline chat lands with the chat milestone.
-- **connectivity_plus**: not yet. Core §3.10 wants a reconnect at once on a network change
-  (`LiveRuntime.wake()` exists and is tested); until the lead OKs a pin, a foreground or the 45 s idle ping
-  reconnects (review a1a #14).
 
 Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `google-services.json` exists).
 
@@ -50,7 +65,7 @@ Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `goog
 | Need | Package | Step |
 |---|---|---|
 | Live updates (v1.7 channel) | web_socket_channel | not needed: `dart:io` WebSocket (MB4) |
-| Offline chat, messages waiting to send | drift (SQLite) | A1 |
+| Offline chat, messages waiting to send | drift (SQLite) | A1 (added, MB5a/MB5b) |
 | Push notifications | firebase_core, firebase_messaging, flutter_local_notifications | A1 |
 | Device name / OS for sign-in `ClientInfo` | device_info_plus | A1 (added, MB2) |
 | Fingerprint before a Secret card shows | local_auth | A2 |

@@ -16,7 +16,8 @@ zinwe-member/
 ├─ packages/
 │  ├─ zinwe_api/             pure Dart: dio client, interceptors, typed errors, models, endpoints
 │  ├─ zinwe_core/            environment/flavours, secure token store, session, sign-in, notice + version gates,
-│  │                         live client (lib/src/live, fake server in lib/testing.dart), router (go_router)
+│  │                         live client (lib/src/live, fake server in lib/testing.dart), router (go_router),
+│  │                         encrypted offline store + sync engine + outbox (lib/src/store)
 │  ├─ zinwe_ui/              design tokens, theme, base widgets
 │  └─ zinwe_features/        shared feature screens (empty until A1: chat, tasks, notes)
 └─ tools/
@@ -143,8 +144,11 @@ says which key signed a release.
 - Tokens (`zm_…` member token) are kept only in `flutter_secure_storage` (Android Keystore) behind `TokenStore`;
   never logged, never in widget state. Live tickets are never logged either; the live client reports internal
   faults through a callback with no payloads.
-- The install id and the live cursor are in the same secure storage (`KeyValueStore`); the cursor is cleared on
-  sign-out.
+- The install id and the offline store's file name and 256-bit key are in the same secure storage
+  (`KeyValueStore`). The store itself (tasks, chat lines, the live cursor, the outbox) is one SQLCipher-format
+  file (SQLite3 Multiple Ciphers) in the app's private folder; it is deleted with its key on sign-out, on any
+  401 session code and on a cold start with no token. A Secret card's value is never stored (§6.1). If the
+  cipher is missing the store runs in memory, never as a plain file.
 - Nothing is backed up or moved to a new phone: `android:allowBackup="false"` + `fullBackupContent="false"`
   (API 23–30) and `dataExtractionRules` excluding every domain from cloud backup and device-to-device transfer
   (Android 12+). The secure-storage values could not be read on another phone anyway (their Keystore keys never

@@ -50,28 +50,6 @@ void main() {
     });
   });
 
-  test(
-    'the live cursor store coalesces writes and survives a restart',
-    () async {
-      final store = MemoryKeyValueStore();
-      final cursors = LiveCursorStore(store, key: 'c');
-      for (var i = 1; i <= 50; i++) {
-        cursors.save('m34', '$i');
-      }
-      await cursors.flush();
-      expect(store.writes, lessThan(5));
-      final reopened = LiveCursorStore(store, key: 'c');
-      await reopened.load();
-      expect(reopened.value, (subject: 'm34', cursor: '50'));
-      store.values['c'] = '{broken';
-      await reopened.load();
-      expect(reopened.value, isNull);
-      cursors.save('m34', '51');
-      await cursors.clear();
-      expect(store.values.containsKey('c'), isFalse);
-    },
-  );
-
   // Review a1a #5: a blocked Keystore never fails the install id for good.
   test('install id with storage blocked: one in-memory id this run, and '
       'storage is tried again', () async {

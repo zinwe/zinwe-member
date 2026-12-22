@@ -108,13 +108,16 @@ final class Rig {
       adapter: adapter,
     );
     addTearDown(http.close);
+    final kv = MemoryKeyValueStore();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           appEnvironmentProvider.overrideWithValue(env),
           tokenStoreProvider.overrideWithValue(tokens),
           zinweHttpProvider.overrideWithValue(http),
-          keyValueStoreProvider.overrideWithValue(MemoryKeyValueStore()),
+          keyValueStoreProvider.overrideWithValue(kv),
+          storeKeeperProvider.overrideWithValue(memoryStoreKeeper(kv)),
+          networkChangesProvider.overrideWithValue(const Stream.empty()),
           deviceDetailsReaderProvider.overrideWithValue(
             const FakeDeviceReader(),
           ),

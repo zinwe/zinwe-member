@@ -1,0 +1,347 @@
+// MB5a: the sync engine (specs/v20.md §6.3) over tasks C31–C37 and member
+// chat: full load, live events with their cursor, fetch: true reloads,
+// changed_since walks, and a reload that survives an app kill.
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zinwe_core/zinwe_core.dart';
+
+import '../support/harness.dart';
+import 'store_fixtures.dart';
+
+void main() {
+  late LocalStore store;
+  var nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
+
+  setUp(() {
+    nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
+    store = memoryStore(nowMicros: () => nowMs * 1000);
+  });
+
+  SyncEngine engineOver(FnAdapter adapter, {List<Object>? errors}) {
+    final apis = Apis(adapter);
+    final engine = SyncEngine(
+      store: store,
+      tasks: apis.tasks,
+      chat: apis.chat,
+      nowMs: () => nowMs,
+      onError: (e, _) => errors?.add(e),
+    );
+    addTearDown(engine.dispose);
+    return engine;
+  }
+
+  /// A server with tasks open 1–2 (two pages) and done 3, chat 7, an
+  /// admin thread.
+  (int, Object?) server(RequestOptions o) {
+    final q = o.queryParameters;
+    return switch ('${o.method} ${o.path}') {
+      'GET /api/tasks/' when q['status'] == 'open' && q['cursor'] == null => (
+        200,
+        page([taskJson(1, 1)], next: 'p2', serverTime: '2026-12-22T06:00:02Z'),
+      ),
+      'GET /api/tasks/' when q['status'] == 'open' => (
+        200,
+        page([taskJson(2, 1)], serverTime: '2026-12-22T06:00:02Z'),
+      ),
+      'GET /api/tasks/' when q['status'] == 'done' => (
+        200,
+        page([
+          taskJson(3, 4, status: 'done'),
+        ], serverTime: '2026-12-22T06:00:01Z'),
+      ),
+      'GET /api/member/chat/' => (200, [conversationJson(7)]),
+      'GET /api/member/admin-chat/' => (
+        200,
+        [
+          {
+            'id': 90,
+            'sender': 'owner',
+            'body': 'Welcome',
+            'created_at': '2026-12-21T05:00:00Z',
+          },
+        ],
+      ),
+      _ => (404, {'code': 'not_found'}),
+    };
+  }
+
+  test('fresh → a full load: open and done pages, chats, the admin thread; '
+      'tasks no longer listed go; the earlier server_time is kept', () async {
+    await store.putTask(taskJson(99, 1));
+    final adapter = FnAdapter(server);
+    final engine = engineOver(adapter)..onNote(const ReloadNote('fresh'));
+    await engine.idle;
+    expect([for (final t in await store.tasks()) t.id]..sort(), [1, 2, 3]);
+    expect(await store.task(99), isNull);
+    expect(
+      await store.kvGet(StoreKeys.tasksServerTime('scope=all')),
+      '2026-12-22T06:00:01.000Z',
+    );
+    expect((await store.conversations()).map((c) => c.key), contains('g7'));
+    expect((await store.line('admin', 90))!.body, 'Welcome');
+    expect(await store.kvGet(StoreKeys.reloadPending), isNull);
+    final listCalls = adapter.requests.where((r) => r.path == '/api/tasks/');
+    expect(listCalls.map((r) => r.queryParameters['scope']).toSet(), {'all'});
+    expect(listCalls.map((r) => r.queryParameters['limit']).toSet(), {300});
+  });
+
+  test('a live event and its cursor land together; a repeat of the event '
+      'is dropped, even by the next run', () async {
+    final adapter = FnAdapter(server);
+    final engine = engineOver(adapter)
+      ..onNote(
+        EventNote(
+          event('101', 'task.upsert', {
+            'task_id': 5,
+            'rev': 2,
+            'task': taskJson(5, 2),
+          }),
+          replay: false,
+        ),
+      )
+      ..onCursor(const StoredCursor(subject: 'm34', cursor: '101'));
+    await engine.idle;
+    expect((await store.task(5))!.rev, 2);
+    expect((await store.readCursor())!.cursor, '101');
+    expect(await store.hasSeen('101'), isTrue);
+
+    // The app restarts and the channel replays event 101 with other data.
+    final next = engineOver(adapter)
+      ..onNote(
+        EventNote(
+          event('101', 'chat.message.new', {
+            'conversation_id': 7,
+            'line': lineJson(1),
+          }),
+          replay: true,
+        ),
+      );
+    await next.idle;
+    expect(await store.line('g7', 1), isNull);
+  });
+
+  test('older task copies lose (rev), removals keep a tombstone', () async {
+    final engine = engineOver(FnAdapter(server))
+      ..onNote(
+        EventNote(
+          event('1', 'task.upsert', {'task_id': 5, 'task': taskJson(5, 3)}),
+          replay: false,
+        ),
+      )
+      ..onNote(
+        EventNote(
+          event('2', 'task.upsert', {'task_id': 5, 'task': taskJson(5, 2)}),
+          replay: false,
+        ),
+      )
+      ..onNote(
+        EventNote(
+          event('3', 'task.removed', {
+            'task_id': 5,
+            'rev': 4,
+            'reason': 'cancelled',
+          }),
+          replay: false,
+        ),
+      )
+      ..onNote(
+        EventNote(
+          event('4', 'task.upsert', {'task_id': 5, 'task': taskJson(5, 3)}),
+          replay: false,
+        ),
+      );
+    await engine.idle;
+    expect(await store.task(5), isNull);
+    expect(await store.heldRev(5), 4);
+  });
+
+  test('fetch: true reloads the object; a reload that fails is kept and '
+      'runs at the next start', () async {
+    var online = false;
+    final adapter = FnAdapter((o) {
+      if (o.path == '/api/tasks/8/') {
+        return online ? (200, taskJson(8, 6)) : (503, {'detail': 'Try again.'});
+      }
+      return server(o);
+    });
+    final errors = <Object>[];
+    final engine = engineOver(adapter, errors: errors)
+      ..onNote(
+        EventNote(
+          event('201', 'task.upsert', {'task_id': 8, 'rev': 6}, fetch: true),
+          replay: false,
+        ),
+      );
+    await engine.idle;
+    expect(await store.task(8), isNull);
+    expect(await store.kvGet(StoreKeys.fetchPending), contains('task:8'));
+
+    online = true;
+    await engineOver(adapter).start();
+    expect((await store.task(8))!.rev, 6);
+    expect(await store.kvGet(StoreKeys.fetchPending), isNull);
+  });
+
+  test('a task that is gone (404) on a fetch turns into a tombstone', () async {
+    await store.putTask(taskJson(9, 1));
+    final engine = engineOver(FnAdapter(server))
+      ..onNote(
+        EventNote(
+          event('202', 'task.upsert', {'task_id': 9, 'rev': 2}, fetch: true),
+          replay: false,
+        ),
+      );
+    await engine.idle;
+    expect(await store.task(9), isNull);
+    expect(await store.heldRev(9), greaterThan(1));
+  });
+
+  test('a reload cut short (app killed or offline) runs again at the next '
+      'start, then its marker goes', () async {
+    var up = false;
+    final adapter = FnAdapter(
+      (o) =>
+          up || o.path != '/api/tasks/' ? server(o) : (500, {'detail': 'down'}),
+    );
+    final engine = engineOver(adapter, errors: [])
+      ..onNote(const ReloadNote('fresh'))
+      ..onCursor(const StoredCursor(subject: 'm34', cursor: '300'));
+    await engine.idle;
+    expect(await store.kvGet(StoreKeys.reloadPending), 'fresh');
+    expect((await store.readCursor())!.cursor, '300');
+    expect(await store.tasks(), isEmpty);
+
+    up = true;
+    await engineOver(adapter).start();
+    expect(await store.kvGet(StoreKeys.reloadPending), isNull);
+    expect(await store.tasks(), hasLength(3));
+  });
+
+  test('resync walks changed_since (status all): changes and tombstones; '
+      'the first page server_time is the next since', () async {
+    await store.putTask(taskJson(1, 1));
+    await store.putTask(taskJson(2, 1));
+    await store.kvSet(
+      StoreKeys.tasksServerTime('scope=all'),
+      '2026-12-21T06:00:00Z',
+    );
+    final adapter = FnAdapter((o) {
+      final q = o.queryParameters;
+      if (o.path == '/api/tasks/') {
+        expect(q['status'], 'all');
+        expect(q['changed_since'], '2026-12-21T06:00:00.000Z');
+        return q['cursor'] == null
+            ? (200, page([taskJson(1, 2)], next: 'k2'))
+            : (
+                200,
+                page([
+                  {
+                    'id': 2,
+                    'rev': 3,
+                    'kind': 'assigned',
+                    'removed': true,
+                    'reason': 'taken',
+                    'updated_at': '2026-12-22T05:00:00Z',
+                  },
+                ]),
+              );
+      }
+      return server(o);
+    });
+    await engineOver(adapter).resync();
+    expect((await store.task(1))!.rev, 2);
+    expect(await store.task(2), isNull);
+    expect(await store.heldRev(2), 3);
+    expect(
+      await store.kvGet(StoreKeys.tasksServerTime('scope=all')),
+      '2026-12-22T06:00:00.000Z',
+    );
+  });
+
+  test('changed_since older than 90 days (400) → a full load', () async {
+    await store.kvSet(
+      StoreKeys.tasksServerTime('scope=all'),
+      '2026-08-01T00:00:00Z',
+    );
+    final adapter = FnAdapter((o) {
+      if (o.path == '/api/tasks/' &&
+          o.queryParameters['changed_since'] != null) {
+        return (
+          400,
+          {
+            'changed_since': ['Older than 90 days. Load the full list.'],
+          },
+        );
+      }
+      return server(o);
+    });
+    await engineOver(adapter).resync();
+    expect(await store.tasks(), hasLength(3));
+  });
+
+  test('more than 48 hours away → a changed_since walk at start', () async {
+    await store.kvSet(
+      StoreKeys.tasksServerTime('scope=all'),
+      '2026-12-19T06:00:00Z',
+    );
+    final adapter = FnAdapter(server);
+    await engineOver(adapter).start();
+    expect(
+      adapter.requests
+          .where((r) => r.path == '/api/tasks/')
+          .map((r) => r.queryParameters['changed_since']),
+      contains('2026-12-19T06:00:00.000Z'),
+    );
+  });
+
+  test('chat events: the echo of an own line removes its bubble and outbox '
+      'op; types the store does not hold go out as hints', () async {
+    final adapter = FnAdapter(server);
+    final engine = engineOver(adapter);
+    final outbox = Outbox(
+      store: store,
+      chat: Apis(adapter).chat,
+      tasks: Apis(adapter).tasks,
+      autoRun: false,
+    );
+    addTearDown(outbox.dispose);
+    // The send is refused here, so the bubble stays ("Tap to retry").
+    final ref = await outbox.sendLine('g7', 'On my way');
+    await outbox.run();
+    expect(await store.pendingLines('g7'), hasLength(1));
+    final hints = <String>[];
+    final sub = engine.hints.listen((h) => hints.add(h.type));
+    addTearDown(sub.cancel);
+    engine
+      ..onNote(
+        EventNote(
+          event('401', 'chat.message.new', {
+            'conversation_id': 7,
+            'line': lineJson(55, body: 'On my way', clientRef: ref),
+            'client_ref': ref,
+          }),
+          replay: false,
+        ),
+      )
+      ..onNote(
+        EventNote(
+          event('402', 'work.changed', {'member_id': 4}),
+          replay: false,
+        ),
+      );
+    await engine.idle;
+    expect((await store.line('g7', 55))!.body, 'On my way');
+    expect(await store.pendingLines('g7'), isEmpty);
+    expect(await outbox.ops(), isEmpty);
+    expect(hints, ['work.changed']);
+  });
+
+  test('synced → the chat list (unread counts) reloads over REST', () async {
+    final adapter = FnAdapter(server);
+    final engine = engineOver(adapter)
+      ..onNote(const SyncedNote(0, LiveMode.ws));
+    await engine.idle;
+    expect(calls(adapter), contains('GET /api/member/chat/'));
+    expect(await store.kvGet(StoreKeys.chatLoadedAt), '$nowMs');
+  });
+}

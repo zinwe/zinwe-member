@@ -12,3 +12,14 @@ workspace:
   - packages/zinwe_core
   - packages/zinwe_ui
   - packages/zinwe_features
+
+# Encrypted offline store (v20 §6.1, MB5a). package:sqlite3 3.x ships its
+# native library through a build hook; sqlite3mc = SQLite3 Multiple Ciphers,
+# used in its SQLCipher 4 scheme (zinwe_core openEncrypted). sqlite3 3.9.3 has
+# no `sqlcipher4` source yet, and sqlcipher_flutter_libs is end-of-life since
+# sqlite3 3.0. zinwe-business keeps the same block: user defines are read from
+# the root pubspec of the app being built.
+hooks:
+  user_defines:
+    sqlite3:
+      source: sqlite3mc

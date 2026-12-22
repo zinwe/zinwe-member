@@ -422,6 +422,7 @@ final class TaskRemoval {
 final class TaskPage {
   const TaskPage({
     this.tasks = const [],
+    this.taskJson = const [],
     this.removed = const [],
     this.nextCursor,
     this.serverTime,
@@ -429,6 +430,10 @@ final class TaskPage {
   });
 
   final List<Task> tasks;
+
+  /// [tasks] as the server sent them, same order (the offline store keeps
+  /// the JSON itself).
+  final List<Map<String, Object?>> taskJson;
   final List<TaskRemoval> removed;
 
   /// Null on the last page.

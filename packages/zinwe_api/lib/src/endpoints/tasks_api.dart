@@ -52,9 +52,14 @@ final class TasksApi {
   }
 
   /// T1 `GET /api/tasks/<id>/`; 404 when the caller can't see it.
-  Future<Task> get(int id) async {
+  Future<Task> get(int id) async => Task.fromJson(await getJson(id));
+
+  /// [get] as the server's JSON (the offline store keeps it as sent).
+  Future<Map<String, Object?>> getJson(int id) async {
     final res = await _http.get(_one(id));
-    return parseObject(res.data, Task.fromJson);
+    final json = parseJsonObject(res.data);
+    parseObject(json, Task.fromJson); // the shape must still be a Task
+    return json;
   }
 
   /// T2 `POST /api/tasks/`, the one add-task sheet (tasks §6.5). A repeated
@@ -75,37 +80,47 @@ final class TasksApi {
     String? createdVia,
     String? clientId,
   }) async {
-    final res = await _http.post(
-      _base,
-      body: {
-        'title': title,
-        'who': ?who,
-        'note': ?note,
-        'due': ?due?.toJson(),
-        'priority': ?priority,
-        'checklist': ?checklist,
-        'attachment_ids': ?attachmentIds,
-        'mode': ?mode,
-        'in_order': ?inOrder,
-        'repeat': ?repeat,
-        'post_in_group': ?postInGroup,
-        'source': ?source?.toJson(),
-        'created_via': ?createdVia,
-        'client_id': ?clientId,
-      },
-    );
-    return parseObject(res.data, Task.fromJson);
+    final json = await createJson({
+      'title': title,
+      'who': ?who,
+      'note': ?note,
+      'due': ?due?.toJson(),
+      'priority': ?priority,
+      'checklist': ?checklist,
+      'attachment_ids': ?attachmentIds,
+      'mode': ?mode,
+      'in_order': ?inOrder,
+      'repeat': ?repeat,
+      'post_in_group': ?postInGroup,
+      'source': ?source?.toJson(),
+      'created_via': ?createdVia,
+      'client_id': ?clientId,
+    });
+    return parseObject(json, Task.fromJson);
+  }
+
+  /// T2 with a ready body (the outbox replays the body it stored); answers
+  /// the server's Task JSON.
+  Future<Map<String, Object?>> createJson(Map<String, Object?> body) async {
+    final res = await _http.post(_base, body: body);
+    return _taskJson(res.data);
   }
 
   /// T3 `PATCH /api/tasks/<id>/`: only the keys in [changes] are sent
   /// (`title`, `note`, `due`, `priority`, `checklist`, `repeat`, `in_order`,
   /// `mode`). [ifRev] → 409 `conflict` when the task moved on.
   Future<Task> edit(int id, Map<String, Object?> changes, {int? ifRev}) async {
-    final res = await _http.patch(
-      _one(id),
-      body: {...changes, 'if_rev': ?ifRev},
-    );
-    return parseObject(res.data, Task.fromJson);
+    final json = await editJson(id, {...changes, 'if_rev': ?ifRev});
+    return parseObject(json, Task.fromJson);
+  }
+
+  /// T3 PATCH with a ready body (it may hold `if_rev`); the Task JSON.
+  Future<Map<String, Object?>> editJson(
+    int id,
+    Map<String, Object?> body,
+  ) async {
+    final res = await _http.patch(_one(id), body: body);
+    return _taskJson(res.data);
   }
 
   /// T3 `DELETE /api/tasks/<id>/`: a member's own personal task (204);
@@ -126,20 +141,26 @@ final class TasksApi {
     TaskDue? due,
     int? undoOf,
   }) async {
-    final res = await _http.post(
-      '${_one(id)}action/',
-      body: {
-        'action': action,
-        'note': ?note,
-        'step_id': ?stepId,
-        'step_done': ?stepDone,
-        'member_id': ?memberId,
-        'from_member_id': ?fromMemberId,
-        'due': ?due?.toJson(),
-        'undo_of': ?undoOf,
-      },
-    );
-    return parseObject(res.data, Task.fromJson);
+    final json = await actionJson(id, {
+      'action': action,
+      'note': ?note,
+      'step_id': ?stepId,
+      'step_done': ?stepDone,
+      'member_id': ?memberId,
+      'from_member_id': ?fromMemberId,
+      'due': ?due?.toJson(),
+      'undo_of': ?undoOf,
+    });
+    return parseObject(json, Task.fromJson);
+  }
+
+  /// T3 action with a ready body (`{"action": …}`); the Task JSON.
+  Future<Map<String, Object?>> actionJson(
+    int id,
+    Map<String, Object?> body,
+  ) async {
+    final res = await _http.post('${_one(id)}action/', body: body);
+    return _taskJson(res.data);
   }
 
   /// T3 `PUT /api/tasks/<id>/place/`: moves a Day board tile ([lane] `today`,
@@ -179,9 +200,24 @@ final class TasksApi {
   }
 
   /// T5 `POST /api/tasks/<id>/chat/`; 403 on a `private` personal task.
-  Future<TaskChatLine> say(int id, String body) async {
-    final res = await _http.post('${_one(id)}chat/', body: {'body': body});
-    return parseObject(res.data, TaskChatLine.fromJson);
+  Future<TaskChatLine> say(int id, String body) async =>
+      parseObject(await sayJson(id, {'body': body}), TaskChatLine.fromJson);
+
+  /// T5 POST with a ready body; the `task_chat_line` JSON.
+  Future<Map<String, Object?>> sayJson(
+    int id,
+    Map<String, Object?> body,
+  ) async {
+    final res = await _http.post('${_one(id)}chat/', body: body);
+    final json = parseJsonObject(res.data);
+    parseObject(json, TaskChatLine.fromJson);
+    return json;
+  }
+
+  static Map<String, Object?> _taskJson(Object? data) {
+    final json = parseJsonObject(data);
+    parseObject(json, Task.fromJson); // the shape must still be a Task
+    return json;
   }
 
   /// T5 `POST /api/tasks/<id>/chat/read/`.
@@ -193,6 +229,7 @@ final class TasksApi {
 TaskPage readTaskPage(Map<String, Object?> json) {
   final results = json['results'];
   final tasks = <Task>[];
+  final taskJson = <Map<String, Object?>>[];
   final removed = <TaskRemoval>[];
   if (results is! List<Object?>) {
     throw const ResponseFormatError('No results list');
@@ -202,12 +239,14 @@ TaskPage readTaskPage(Map<String, Object?> json) {
       removed.add(parseObject(item, TaskRemoval.fromJson));
     } else {
       tasks.add(parseObject(item, Task.fromJson));
+      taskJson.add(item! as Map<String, Object?>);
     }
   }
   final next = json['next_cursor'];
   final time = json['server_time'];
   return TaskPage(
     tasks: tasks,
+    taskJson: taskJson,
     removed: removed,
     nextCursor: next is String && next.isNotEmpty ? next : null,
     serverTime: time is String ? DateTime.tryParse(time) : null,

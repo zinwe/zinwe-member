@@ -1,5 +1,6 @@
 /// Zinwe app core shared by both apps: environment and flavours, secure
-/// token storage, session state and the signed-in / signed-out router.
+/// token storage, session state, the signed-in / signed-out router, the live
+/// channel and the encrypted offline store with its sync engine and outbox.
 library;
 
 export 'src/device/device_identity.dart';
@@ -23,3 +24,10 @@ export 'src/session/session_state.dart';
 export 'src/session/version_gate.dart';
 export 'src/storage/key_value_store.dart';
 export 'src/storage/token_store.dart';
+export 'src/store/chat_source.dart';
+export 'src/store/local_store.dart';
+export 'src/store/outbox.dart';
+export 'src/store/schema.dart' hide Outbox;
+export 'src/store/store_keeper.dart';
+export 'src/store/store_runtime.dart';
+export 'src/store/sync_engine.dart';

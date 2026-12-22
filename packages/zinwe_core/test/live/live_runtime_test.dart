@@ -70,8 +70,11 @@ void main() {
     expect(server.last!.sent.first['cursor'], '10240');
     final ev = heard.whereType<EventNote>().single;
     expect((ev.event.id, ev.replay), ('10241', true));
-    await c.read(liveCursorStoreProvider).flush();
-    expect(store.values['zinwe.zinwe.live.cursor'], contains('10241'));
+    // The cursor is in the encrypted store, not in secure storage.
+    final session = await c.read(storeRuntimeProvider.notifier).ready();
+    await session!.engine.idle;
+    expect((await session.store.readCursor())?.cursor, '10241');
+    expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isFalse);
   });
 
   test('ticket 403 consent_required → the notice step, the channel stops; '
@@ -148,17 +151,25 @@ void main() {
     expect(server.ticketCalls, 1);
   });
 
-  test('signing out stops the channel and forgets the cursor', () async {
-    final store = MemoryKeyValueStore();
-    final (c, server, _) = await boot(store: store);
-    await c.read(liveCursorStoreProvider).flush();
-    expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isTrue);
-    await c.read(sessionControllerProvider.notifier).signOut();
-    await settle();
-    expect(server.sockets.single.closed, isTrue);
-    expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
-    expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isFalse);
-  });
+  test(
+    'signing out stops the channel and wipes the store with its cursor',
+    () async {
+      final store = MemoryKeyValueStore();
+      final (c, server, _) = await boot(store: store);
+      final session = await c.read(storeRuntimeProvider.notifier).ready();
+      await session!.engine.idle;
+      expect(await session.store.readCursor(), isNotNull);
+      expect(store.values.containsKey('zinwe.zinwe.store'), isTrue);
+      await c.read(sessionControllerProvider.notifier).signOut();
+      await settle();
+      expect(server.sockets.single.closed, isTrue);
+      expect(c.read(liveRuntimeProvider).phase, LivePhase.idle);
+      expect(await c.read(storeRuntimeProvider.notifier).ready(), isNull);
+      expect(c.read(storeRuntimeProvider), isNull);
+      expect(c.read(liveCursorHolderProvider).value, isNull);
+      expect(store.values.containsKey('zinwe.zinwe.store'), isFalse);
+    },
+  );
 
   // Review a1a #3: pause + resume inside a 429 hold sends no ticket.
   test(

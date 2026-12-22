@@ -1,0 +1,163 @@
+// MB5a / L75(1): the store inside the app: opens on sign-in, takes over the
+// MB4 cursor once, wipes on sign-out and on a cold start signed out; a
+// network change wakes the live channel at once (core §3.10).
+import 'dart:async';
+import 'dart:io';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zinwe_core/testing.dart';
+import 'package:zinwe_core/zinwe_core.dart';
+
+import '../support/harness.dart';
+
+Future<(ProviderContainer, FakeLiveServer)> boot({
+  String? token = 'zm_1',
+  MemoryKeyValueStore? store,
+  StoreKeeper? keeper,
+  Stream<List<ConnectivityResult>>? network,
+}) async {
+  final server = FakeLiveServer();
+  final c = makeContainer(
+    tokens: MemoryTokenStore(token),
+    adapter: ScriptAdapter(),
+    liveDeps: server.deps(),
+    store: store,
+    storeKeeper: keeper,
+    network: network,
+  );
+  c.listen(liveRuntimeProvider, (_, _) {});
+  await c.read(sessionControllerProvider.future);
+  await pumpEventQueue();
+  await settle();
+  return (c, server);
+}
+
+void main() {
+  test('signed in → the store opens before the first ticket and the MB4 '
+      'cursor moves into it once: the channel resumes from it', () async {
+    final kv = MemoryKeyValueStore({
+      'zinwe.zinwe.live.cursor': '{"subject":"m34","cursor":"10230"}',
+    });
+    final (c, server) = await boot(store: kv);
+    expect(server.ticketCalls, 1);
+    expect(server.last!.sent.first['cursor'], '10230');
+    expect(kv.values.containsKey('zinwe.zinwe.live.cursor'), isFalse);
+    final session = c.read(storeRuntimeProvider)!;
+    expect(c.read(localStoreProvider), same(session.store));
+    expect(c.read(outboxProvider), same(session.outbox));
+    await session.engine.idle;
+    expect((await session.store.readCursor())!.subject, 'm34');
+  });
+
+  test('the cursor follows live events into the store', () async {
+    final (c, server) = await boot();
+    server.emit('task.upsert', {
+      'task_id': 5,
+      'rev': 2,
+      'task': {'id': 5, 'rev': 2, 'title': 'Call Lumen', 'status': 'sent'},
+    });
+    await settle();
+    final session = (await c.read(storeRuntimeProvider.notifier).ready())!;
+    await session.engine.idle;
+    expect((await session.store.task(5))!.title, 'Call Lumen');
+    expect(
+      (await session.store.readCursor())!.cursor,
+      c.read(liveCursorHolderProvider).value!.cursor,
+    );
+  });
+
+  test('a cold start signed out wipes what an earlier run left', () async {
+    final dir = Directory.systemTemp.createTempSync('zinwe_rt_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final leftover = File('${dir.path}/zinwe_store_0123456789abcdef.db')
+      ..writeAsStringSync('old');
+    File('${dir.path}/zinwe_store_0123456789abcdef.db-wal')
+        .writeAsStringSync('old');
+    final kv = MemoryKeyValueStore({
+      'zinwe.zinwe.store':
+          '{"file":"zinwe_store_0123456789abcdef.db","key":"${'a' * 64}"}',
+      'zinwe.zinwe.live.cursor': '{"subject":"m34","cursor":"9"}',
+    });
+    final keeper = StoreKeeper(
+      secure: kv,
+      recordKey: 'zinwe.zinwe.store',
+      directory: () async => dir,
+      opener: (_, _) => NativeDatabase.memory(),
+    );
+    final (c, server) = await boot(token: null, store: kv, keeper: keeper);
+    await c.read(storeRuntimeProvider.notifier).ready();
+    expect(server.ticketCalls, 0);
+    expect(leftover.existsSync(), isFalse);
+    expect(dir.listSync(), isEmpty);
+    expect(kv.values, isEmpty);
+  });
+
+  test('a session ended by the server (401 code) wipes the store', () async {
+    final kv = MemoryKeyValueStore();
+    final (c, _) = await boot(store: kv);
+    expect(kv.values.containsKey('zinwe.zinwe.store'), isTrue);
+    await c
+        .read(sessionControllerProvider.notifier)
+        .serverEnded('session_revoked');
+    await settle();
+    expect(await c.read(storeRuntimeProvider.notifier).ready(), isNull);
+    expect(kv.values.containsKey('zinwe.zinwe.store'), isFalse);
+  });
+
+  test('sign out, then a new sign-in → a new, empty store (account '
+      'switch)', () async {
+    final kv = MemoryKeyValueStore();
+    final (c, _) = await boot(store: kv);
+    final first = (await c.read(storeRuntimeProvider.notifier).ready())!;
+    await first.store.putTask({'id': 1, 'rev': 1, 'title': 'Theirs'});
+    final firstRecord = kv.values['zinwe.zinwe.store'];
+    await c.read(sessionControllerProvider.notifier).signOut();
+    await settle();
+    await c.read(sessionControllerProvider.notifier).signIn('zm_2');
+    await settle();
+    final second = (await c.read(storeRuntimeProvider.notifier).ready())!;
+    expect(second, isNot(same(first)));
+    expect(await second.store.tasks(), isEmpty);
+    expect(kv.values['zinwe.zinwe.store'], isNot(firstRecord));
+  });
+
+  group('network changes (L75 1)', () {
+    late StreamController<List<ConnectivityResult>> net;
+    setUp(() => net = StreamController.broadcast());
+    tearDown(() => net.close());
+
+    test('a change with a way out reconnects at once; the first report, '
+        'going offline and a repeat do not', () async {
+      final (c, server) = await boot(network: net.stream);
+      expect(server.ticketCalls, 1);
+      net.add([ConnectivityResult.wifi]); // how things stand at start
+      await settle();
+      expect(server.ticketCalls, 1);
+      net.add([ConnectivityResult.mobile]); // wifi → mobile
+      await settle();
+      expect(server.ticketCalls, 2);
+      expect(server.sockets.first.closed, isTrue);
+      expect(c.read(liveRuntimeProvider).phase, LivePhase.synced);
+      net.add([ConnectivityResult.mobile]);
+      await settle();
+      net.add([ConnectivityResult.none]);
+      await settle();
+      expect(server.ticketCalls, 2);
+      net.add([ConnectivityResult.wifi]); // back online
+      await settle();
+      expect(server.ticketCalls, 3);
+    });
+
+    test('signed out, a network change takes no ticket', () async {
+      final (_, server) = await boot(token: null, network: net.stream);
+      net
+        ..add([ConnectivityResult.wifi])
+        ..add([ConnectivityResult.mobile]);
+      await settle();
+      expect(server.ticketCalls, 0);
+    });
+  });
+}

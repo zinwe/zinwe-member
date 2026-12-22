@@ -1,0 +1,9 @@
+targets:
+  $default:
+    builders:
+      drift_dev:
+        generate_for:
+          - lib/src/store/schema.dart
+        options:
+          # One database, no web: plain Dart classes, no Flutter imports.
+          store_date_time_values_as_text: false

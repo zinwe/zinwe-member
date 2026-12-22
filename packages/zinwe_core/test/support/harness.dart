@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
+import 'package:zinwe_core/testing.dart';
 import 'package:zinwe_core/zinwe_core.dart';
 
 final testEnvironment = AppEnvironment.resolve(
@@ -105,6 +108,34 @@ final class FakeDeviceReader implements DeviceDetailsReader {
       const DeviceDetails(deviceName: 'Pixel 8', osVersion: 'Android 15');
 }
 
+/// Answers each request with what [handler] returns: `(status, json)`.
+final class FnAdapter implements HttpClientAdapter {
+  FnAdapter(this.handler);
+
+  final (int, Object?) Function(RequestOptions options) handler;
+  final List<RequestOptions> requests = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    final (status, json) = handler(options);
+    return ResponseBody.fromString(
+      json == null ? '' : jsonEncode(json),
+      status,
+      headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 /// A container with an in-memory token store and a stubbed HTTP client.
 ProviderContainer makeContainer({
   required TokenStore tokens,
@@ -116,8 +147,12 @@ ProviderContainer makeContainer({
   DateTime Function()? clock,
   Duration? consentWait,
   DeviceDetailsReader? deviceReader,
+  StoreKeeper? storeKeeper,
+  Stream<List<ConnectivityResult>>? network,
 }) {
   final env = environment ?? testEnvironment;
+  final kv = store ?? MemoryKeyValueStore();
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   final http = ZinweHttp(
     baseUrl: env.apiBaseUrl,
     identity: env.identity,
@@ -131,7 +166,11 @@ ProviderContainer makeContainer({
       appEnvironmentProvider.overrideWithValue(env),
       tokenStoreProvider.overrideWithValue(tokens),
       zinweHttpProvider.overrideWithValue(http),
-      keyValueStoreProvider.overrideWithValue(store ?? MemoryKeyValueStore()),
+      keyValueStoreProvider.overrideWithValue(kv),
+      storeKeeperProvider.overrideWithValue(
+        storeKeeper ?? memoryStoreKeeper(kv),
+      ),
+      networkChangesProvider.overrideWithValue(network ?? const Stream.empty()),
       deviceDetailsReaderProvider.overrideWithValue(
         deviceReader ?? const FakeDeviceReader(),
       ),

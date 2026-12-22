@@ -1,29 +1,21 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 
-import '../device/device_identity.dart';
 import '../providers.dart';
 import '../session/consent_gate.dart';
 import '../session/session_controller.dart';
 import '../session/session_state.dart';
 import '../session/version_gate.dart';
-import '../storage/key_value_store.dart';
+import '../store/store_runtime.dart';
 import 'io_live_deps.dart';
 import 'live_client.dart';
 import 'machine.dart';
 import 'types.dart';
-
-/// The live cursor between runs, one key per app.
-final liveCursorStoreProvider = Provider<LiveCursorStore>((ref) {
-  final kind = ref.watch(appEnvironmentProvider).kind;
-  return LiveCursorStore(
-    ref.watch(keyValueStoreProvider),
-    key: 'zinwe.${kind.apiName}.live.cursor',
-  );
-});
 
 /// The live transports. Tests swap in `FakeLiveServer.deps()`.
 final liveDepsProvider = Provider<LiveDeps>((ref) {
@@ -36,13 +28,14 @@ final liveDepsProvider = Provider<LiveDeps>((ref) {
   );
 });
 
-/// The one live client for the app; its cursor is kept between runs.
+/// The one live client for the app. Its cursor lives in the encrypted
+/// store (specs/v20.md §6.1 `kv`), written with the events it follows.
 final liveClientProvider = Provider<LiveClient>((ref) {
   final env = ref.watch(appEnvironmentProvider);
   final client = LiveClient(
-    PersistedCursorDeps(
+    HeldCursorDeps(
       ref.watch(liveDepsProvider),
-      ref.watch(liveCursorStoreProvider),
+      ref.watch(liveCursorHolderProvider),
     ),
     LiveClientInfo(app: env.platform, version: env.appVersion),
   );
@@ -70,8 +63,8 @@ class LiveRuntime extends Notifier<LiveStatus> {
   final StreamController<LiveNote> _notes = StreamController.broadcast();
   bool _paused = false;
   bool _running = false;
-  bool _loaded = false;
   int _startSeq = 0;
+  List<ConnectivityResult>? _network;
 
   Stream<LiveNote> get notes => _notes.stream;
 
@@ -82,10 +75,16 @@ class LiveRuntime extends Notifier<LiveStatus> {
     final offStatus = client.onStatus((s) {
       if (ref.mounted) state = s;
     });
+    final network = ref
+        .watch(networkChangesProvider)
+        .listen(_onNetwork, onError: (Object _) {});
     ref
+      // Keeps the store open while the channel runs.
+      ..listen(storeRuntimeProvider, (_, _) {})
       ..onDispose(() {
         offNote();
         offStatus();
+        unawaited(network.cancel());
         _running = false;
         _startSeq++;
         unawaited(_notes.close());
@@ -109,15 +108,28 @@ class LiveRuntime extends Notifier<LiveStatus> {
     _paused = false;
     _sync();
     if (_running) ref.read(liveClientProvider).visible();
+    unawaited(ref.read(storeRuntimeProvider.notifier).foreground());
   }
 
-  /// Network back: reconnect at once (core §3.10).
-  ///
-  /// Known gap (review a1a #14): nothing calls this yet, because no
-  /// connectivity plugin is pinned (PACKAGES.md). Until one is, a network
-  /// switch reconnects through the 45 s idle ping or the backoff, and every
-  /// app foreground (resume → `visible`) reconnects at once.
-  void wake() => ref.read(liveClientProvider).wake();
+  /// Network back or changed: reconnect at once (core §3.10), send what
+  /// the outbox holds and catch up what a stale list missed. Called on
+  /// every connectivity change that leaves a way out (wifi ↔ mobile too:
+  /// the old socket is on the network that went away).
+  void wake() {
+    if (_running) ref.read(liveClientProvider).wake();
+    unawaited(ref.read(storeRuntimeProvider.notifier).networkBack());
+  }
+
+  void _onNetwork(List<ConnectivityResult> results) {
+    final before = _network;
+    _network = results;
+    // The first report is how things stand at start, not a change.
+    if (before == null) return;
+    if (!isOnline(results) || setEquals(before.toSet(), results.toSet())) {
+      return;
+    }
+    wake();
+  }
 
   bool get _wanted {
     final session = ref.read(sessionControllerProvider).value;
@@ -147,19 +159,19 @@ class LiveRuntime extends Notifier<LiveStatus> {
       client.stop(forget: session is SessionSignedOut);
     }
     if (session is SessionSignedOut) {
-      _loaded = false;
-      unawaited(ref.read(liveCursorStoreProvider).clear());
+      // The store runtime wipes the stored cursor with the store.
+      ref.read(liveCursorHolderProvider).value = null;
     }
   }
 
   Future<void> _start(LiveClient client, int seq) async {
-    if (!_loaded) {
-      try {
-        await ref.read(liveCursorStoreProvider).load();
-      } on Object {
-        // Unreadable: start fresh from the server's head.
-      }
-      _loaded = true;
+    // The store opens (and its cursor loads) before the first ticket, so
+    // the channel resumes where this phone stopped. No store: the channel
+    // starts from the server's head.
+    try {
+      await ref.read(storeRuntimeProvider.notifier).ready();
+    } on Object {
+      // Never blocks live.
     }
     if (!ref.mounted || seq != _startSeq) return;
     client.start();

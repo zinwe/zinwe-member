@@ -1,11 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// A small string store. The app keeps its few non-secret values (install
-/// id, live cursor) in the same Keystore-backed storage as the token, so no
+/// id, the store's file name and key) in the same Keystore-backed storage as the token, so no
 /// extra plugin is needed.
 abstract interface class KeyValueStore {
   Future<String?> read(String key);
@@ -102,72 +101,4 @@ String uuidV4(Random random) {
   final hex = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
   return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
       '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-}
-
-/// The live cursor between runs (core §3.8 "Client persistence"): read once
-/// before the live client starts, then kept in memory. Writes are coalesced
-/// (one in flight, the newest value next), because a replay can move the
-/// cursor hundreds of times in a second.
-final class LiveCursorStore {
-  LiveCursorStore(this._store, {required this.key});
-
-  final KeyValueStore _store;
-  final String key;
-  ({String subject, String cursor})? _value;
-  String? _pending;
-  bool _writing = false;
-  Future<void>? _idle;
-
-  ({String subject, String cursor})? get value => _value;
-
-  Future<void> load() async {
-    final raw = await _store.read(key);
-    _value = _parse(raw);
-  }
-
-  void save(String subject, String cursor) {
-    _value = (subject: subject, cursor: cursor);
-    _pending = jsonEncode({'subject': subject, 'cursor': cursor});
-    if (!_writing) _idle = _drain();
-  }
-
-  /// Done when every saved value has reached the store.
-  Future<void> flush() => _idle ?? Future<void>.value();
-
-  Future<void> clear() async {
-    _value = null;
-    _pending = null;
-    await flush();
-    await _store.delete(key);
-  }
-
-  Future<void> _drain() async {
-    _writing = true;
-    try {
-      while (_pending != null) {
-        final next = _pending!;
-        _pending = null;
-        try {
-          await _store.write(key, next);
-        } on Object {
-          // Storage blocked: the in-memory cursor still works for this run.
-        }
-      }
-    } finally {
-      _writing = false;
-    }
-  }
-
-  static ({String subject, String cursor})? _parse(String? raw) {
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final v = jsonDecode(raw);
-      if (v is Map && v['subject'] is String && v['cursor'] is String) {
-        return (subject: v['subject'] as String, cursor: v['cursor'] as String);
-      }
-    } on FormatException {
-      // a broken value: start fresh
-    }
-    return null;
-  }
 }

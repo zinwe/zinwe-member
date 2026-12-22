@@ -20,15 +20,23 @@ final class MemberChatApi {
   // --- C1–C11 team chat ------------------------------------------------------
 
   /// C1: the member's groups and direct chats.
-  Future<List<Conversation>> conversations() async {
+  Future<List<Conversation>> conversations() async =>
+      parseList(await conversationsJson(), Conversation.fromJson);
+
+  /// C1 as the server's JSON (the offline store keeps it as sent).
+  Future<List<Map<String, Object?>>> conversationsJson() async {
     final res = await _http.get(_chat);
-    return parseList(res.data, Conversation.fromJson);
+    return _checked(res.data, Conversation.fromJson);
   }
 
   /// C2: one chat; 404 when it isn't theirs.
-  Future<Conversation> conversation(int id) async {
+  Future<Conversation> conversation(int id) async =>
+      parseObject(await conversationJson(id), Conversation.fromJson);
+
+  /// C2 as the server's JSON.
+  Future<Map<String, Object?>> conversationJson(int id) async {
     final res = await _http.get('$_chat$id/');
-    return parseObject(res.data, Conversation.fromJson);
+    return _checkedOne(res.data, Conversation.fromJson);
   }
 
   /// C3: pin, mute or mark unread (only the keys given are sent).
@@ -51,12 +59,23 @@ final class MemberChatApi {
     int? after,
     int? before,
     int? limit,
+  }) async => parseList(
+    await linesJson(id, after: after, before: before, limit: limit),
+    ChatLine.fromJson,
+  );
+
+  /// C4 as the server's JSON.
+  Future<List<Map<String, Object?>>> linesJson(
+    int id, {
+    int? after,
+    int? before,
+    int? limit,
   }) async {
     final res = await _http.get(
       '$_chat$id/messages/',
       query: {'after': ?after, 'before': ?before, 'limit': ?limit},
     );
-    return parseList(res.data, ChatLine.fromJson);
+    return _checked(res.data, ChatLine.fromJson);
   }
 
   /// C5: sends a line. [fileId] must be the member's own registration.
@@ -66,17 +85,24 @@ final class MemberChatApi {
     int? replyTo,
     String? fileId,
     String? clientRef,
-  }) async {
-    final res = await _http.post(
-      '$_chat$id/messages/',
-      body: {
-        'body': body,
-        'reply_to': ?replyTo,
-        'file_id': ?fileId,
-        'client_ref': ?clientRef,
-      },
-    );
-    return parseObject(res.data, ChatLine.fromJson);
+  }) async => parseObject(
+    await sendJson(id, {
+      'body': body,
+      'reply_to': ?replyTo,
+      'file_id': ?fileId,
+      'client_ref': ?clientRef,
+    }),
+    ChatLine.fromJson,
+  );
+
+  /// C5 with a ready body (the outbox replays the body it stored); the Line
+  /// JSON.
+  Future<Map<String, Object?>> sendJson(
+    int id,
+    Map<String, Object?> body,
+  ) async {
+    final res = await _http.post('$_chat$id/messages/', body: body);
+    return _checkedOne(res.data, ChatLine.fromJson);
   }
 
   /// C6: edits an own line (within 15 minutes).
@@ -124,9 +150,13 @@ final class MemberChatApi {
   // --- A1–A3 admin chat (this member ↔ the owner) ----------------------------
 
   /// A1: newest first, 50 per page; [before] pages back.
-  Future<List<AdminMessage>> adminLines({int? before}) async {
+  Future<List<AdminMessage>> adminLines({int? before}) async =>
+      parseList(await adminLinesJson(before: before), AdminMessage.fromJson);
+
+  /// A1 as the server's JSON.
+  Future<List<Map<String, Object?>>> adminLinesJson({int? before}) async {
     final res = await _http.get(_admin, query: {'before': ?before});
-    return parseList(res.data, AdminMessage.fromJson);
+    return _checked(res.data, AdminMessage.fromJson);
   }
 
   /// A2: a reply to the owner; [aboutTask] makes it a task thread line.
@@ -135,17 +165,22 @@ final class MemberChatApi {
     String? fileId,
     int? aboutTask,
     String? clientRef,
-  }) async {
-    final res = await _http.post(
-      _admin,
-      body: {
-        'body': body,
-        'file_id': ?fileId,
-        'about_task': ?aboutTask,
-        'client_ref': ?clientRef,
-      },
-    );
-    return parseObject(res.data, AdminMessage.fromJson);
+  }) async => parseObject(
+    await sendToOwnerJson({
+      'body': body,
+      'file_id': ?fileId,
+      'about_task': ?aboutTask,
+      'client_ref': ?clientRef,
+    }),
+    AdminMessage.fromJson,
+  );
+
+  /// A2 with a ready body; the MessageJSON.
+  Future<Map<String, Object?>> sendToOwnerJson(
+    Map<String, Object?> body,
+  ) async {
+    final res = await _http.post(_admin, body: body);
+    return _checkedOne(res.data, AdminMessage.fromJson);
   }
 
   /// A3: marks the owner's lines read. Returns how many changed.
@@ -193,5 +228,24 @@ final class MemberChatApi {
   Future<List<ChatFile>> sharedFiles() async {
     final res = await _http.get('${_files}shared/');
     return parseList(res.data, ChatFile.fromJson);
+  }
+
+  /// The JSON list as sent, after checking every item parses.
+  static List<Map<String, Object?>> _checked<T>(
+    Object? data,
+    T Function(Map<String, Object?> json) fromJson,
+  ) {
+    final list = parseJsonList(data);
+    parseList(list, fromJson);
+    return list;
+  }
+
+  static Map<String, Object?> _checkedOne<T>(
+    Object? data,
+    T Function(Map<String, Object?> json) fromJson,
+  ) {
+    final json = parseJsonObject(data);
+    parseObject(json, fromJson);
+    return json;
   }
 }

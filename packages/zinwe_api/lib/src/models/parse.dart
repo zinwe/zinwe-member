@@ -50,3 +50,13 @@ int readInt(Map<String, Object?> json, String key) {
 
 /// Reads `{"id": n}` from a 201 answer.
 int readId(Map<String, Object?> json) => readInt(json, 'id');
+
+/// The answer's JSON object as the server sent it, for callers that keep the
+/// JSON itself (the offline store, specs/v20.md §6.2).
+Map<String, Object?> parseJsonObject(Object? data) => parseObject(data, _same);
+
+/// A JSON list of objects as the server sent it.
+List<Map<String, Object?>> parseJsonList(Object? data) =>
+    parseList(data, _same);
+
+Map<String, Object?> _same(Map<String, Object?> json) => json;
