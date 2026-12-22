@@ -28,6 +28,10 @@ AppVersionInfo _$AppVersionInfoFromJson(Map<String, dynamic> json) =>
           ),
           storeUrl: $checkedConvert('store_url', (v) => v as String?),
           message: $checkedConvert('message', (v) => v as String?),
+          chatClientRefDedupe: $checkedConvert(
+            'chat_client_ref_dedupe',
+            (v) => v == null ? false : _onlyTrue(v),
+          ),
         );
         return val;
       },
@@ -35,6 +39,7 @@ AppVersionInfo _$AppVersionInfoFromJson(Map<String, dynamic> json) =>
         'minVersion': 'min_version',
         'latestVersion': 'latest_version',
         'storeUrl': 'store_url',
+        'chatClientRefDedupe': 'chat_client_ref_dedupe',
       },
     );
 

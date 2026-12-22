@@ -225,17 +225,21 @@ void main() {
       await session.engine.idle;
       await settle();
       expect(await session.store.tasks(), isNotEmpty);
-      bool walked() => adapter
+      int walks() => adapter
           .sent('GET', '/api/tasks/')
-          .any((r) => r.queryParameters['changed_since'] != null);
-      expect(walked(), isFalse);
+          .where((r) => r.queryParameters['changed_since'] != null)
+          .length;
+      // The channel's first `fresh` came while start()'s full load ran: one
+      // walk after it instead of a second load (L78(3)).
+      final before = walks();
+      expect(before, lessThanOrEqualTo(1));
 
       server.enabled = false;
       c.read(liveRuntimeProvider.notifier).wake();
       await settle();
       await session.engine.idle;
       expect(c.read(liveRuntimeProvider).phase, LivePhase.off);
-      expect(walked(), isTrue);
+      expect(walks(), greaterThan(before));
     });
 
     test('#20: a step of the open/wipe chain that throws never stops a '
@@ -258,6 +262,33 @@ void main() {
       await settle();
       await c.read(storeRuntimeProvider.notifier).ready();
       expect(kv.values.containsKey('zinwe.zinwe.store'), isFalse);
+    });
+
+    test('L78(2): a live batch that cannot be written → the channel rewinds '
+        'to the stored cursor and replays from there', () async {
+      final (c, server) = await boot(adapter: loads(times: 2));
+      final session = (await c.read(storeRuntimeProvider.notifier).ready())!;
+      await session.engine.idle;
+      await settle();
+      final stored = (await session.store.readCursor())!.cursor;
+      final socketsBefore = server.sockets.length;
+      await session.store.db.customStatement(
+        'CREATE TRIGGER no_seen BEFORE INSERT ON seen_events '
+        "BEGIN SELECT RAISE(ABORT, 'disk said no'); END",
+      );
+      server.emit('task.upsert', {
+        'task_id': 5,
+        'rev': 2,
+        'task': {'id': 5, 'rev': 2, 'title': 'Call Lumen', 'status': 'sent'},
+      });
+      await settle();
+      await session.engine.idle;
+      await settle();
+      expect((await session.store.readCursor())!.cursor, stored);
+      // One new socket from the stored cursor; the replay fails again but
+      // does not rewind again inside 30 s (no reconnect loop).
+      expect(server.sockets.length, socketsBefore + 1);
+      expect(server.sockets.last.sent.first['cursor'], stored);
     });
 
     test(

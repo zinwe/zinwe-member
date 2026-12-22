@@ -19,6 +19,7 @@ import '../live/types.dart';
 import '../providers.dart';
 import '../session/session_controller.dart';
 import '../session/session_state.dart';
+import '../session/version_gate.dart';
 import 'chat_source.dart';
 import 'local_store.dart';
 import 'outbox.dart';
@@ -117,6 +118,10 @@ class StoreRuntime extends Notifier<StoreSession?> {
 
   static void _debugLog(String line) => debugPrint(line);
 
+  /// A batch that fails again this soon after a rewind does not rewind the
+  /// channel again (L78(2)).
+  static const Duration rewindEvery = Duration(seconds: 30);
+
   /// What the chain will leave: open (true), wiped (false), unknown (null).
   bool? _target;
 
@@ -210,6 +215,7 @@ class StoreRuntime extends Notifier<StoreSession?> {
     final chat = ref.read(chatSourceProvider);
     final tasks = ref.read(tasksApiProvider);
     final cursor = ref.read(liveCursorHolderProvider);
+    int? lastRewind;
     final engine = SyncEngine(
       store: store,
       tasks: tasks,
@@ -217,14 +223,23 @@ class StoreRuntime extends Notifier<StoreSession?> {
       serverOffsetMs: () =>
           client.clock == null ? null : client.serverNow() - deps.now(),
       liveDown: () => liveIsDown(client.status),
-      // The channel's cursor ran past a batch that rolled back: a pause /
-      // resume replays from the stored one (the engine also resyncs).
-      onBatchFailed: () => unawaited(
-        store.readCursor().then(
-          (stored) => cursor.value = stored,
-          onError: _report,
-        ),
-      ),
+      // The channel's cursor ran past a batch that rolled back: it goes
+      // back to the stored one and replays from there at once (L78(2));
+      // the engine also resyncs over REST. A write that keeps failing (a
+      // full disk) would replay and fail again: at most one rewind per
+      // [rewindEvery], the resync covers the rest.
+      onBatchFailed: () {
+        final now = deps.now();
+        final last = lastRewind;
+        if (last != null && now - last < rewindEvery.inMilliseconds) return;
+        lastRewind = now;
+        unawaited(
+          store.readCursor().then((stored) {
+            cursor.value = stored;
+            client.rewind(stored);
+          }, onError: _report),
+        );
+      },
       onError: _report,
     );
     final outbox = Outbox(
@@ -232,6 +247,9 @@ class StoreRuntime extends Notifier<StoreSession?> {
       chat: chat,
       tasks: tasks,
       selfMemberId: kind == AppKind.member ? _selfMemberId(store) : null,
+      // Only a server that says it de-duplicates `client_ref` gets a chat
+      // line again without a read after a dropped connection (L78(1)).
+      chatRefDedupe: () => ref.read(versionGateProvider).chatClientRefDedupe,
       onError: _report,
     );
     try {
@@ -239,6 +257,9 @@ class StoreRuntime extends Notifier<StoreSession?> {
     } on Object catch (e, st) {
       _report(e, st);
     }
+    // A new (or reset) store: the channel forgets any cursor an earlier
+    // session of this run left in memory and takes the store's (L78(2)).
+    client.rewind(cursor.value);
     cursor.sink = engine.onCursor;
     _offNotes = client.on(engine.onNote);
     // Live off or REST fallback: nothing will arrive live, so the store

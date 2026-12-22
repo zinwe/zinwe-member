@@ -1,6 +1,8 @@
 // MB5a: the sync engine (specs/v20.md §6.3) over tasks C31–C37 and member
 // chat: full load, live events with their cursor, fetch: true reloads,
 // changed_since walks, and a reload that survives an app kill.
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_core/zinwe_core.dart';
@@ -517,6 +519,93 @@ void main() {
       expect(describeStoreError(errors.first), 'SqliteException(1811)');
       expect((await store.readCursor())!.cursor, '10');
       expect(since(adapter), ['2026-12-22T05:00:00.000Z']);
+    });
+  });
+
+  group('L78', () {
+    Future<void> pumpUntil(bool Function() done) async {
+      for (var i = 0; i < 500 && !done(); i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(done(), isTrue);
+    }
+
+    bool firstOpenPage(RequestOptions o) =>
+        o.path == '/api/tasks/' &&
+        o.queryParameters['status'] == 'open' &&
+        o.queryParameters['cursor'] == null;
+
+    /// [server], plus a changed_since walk that finds nothing new.
+    Future<(int, Object?)> serve(RequestOptions o) async =>
+        o.queryParameters['changed_since'] != null
+        ? (200, page([], serverTime: '2026-12-22T06:00:05Z'))
+        : server(o);
+    int fullLoads(GateAdapter a) => a.requests.where(firstOpenPage).length;
+    int walks(GateAdapter a) => a.requests
+        .where((r) => r.queryParameters['changed_since'] != null)
+        .length;
+
+    test('(3) a channel `fresh` while a full load is queued is dropped: one '
+        'load', () async {
+      await store.kvSet(
+        StoreKeys.tasksServerTime('scope=all'),
+        '2026-12-22T05:00:00Z',
+      );
+      final hold = Completer<void>();
+      final adapter = GateAdapter((o) async {
+        if (o.queryParameters['changed_since'] != null) await hold.future;
+        return serve(o);
+      });
+      final engine = engineOver(adapter)..onNote(const ReloadNote('resync'));
+      await pumpUntil(() => adapter.requests.isNotEmpty);
+      // The resync is running; the first `fresh` waits behind it and the
+      // second one finds it queued.
+      engine
+        ..onNote(const ReloadNote('fresh'))
+        ..onNote(const ReloadNote('fresh'));
+      hold.complete();
+      await engine.idle;
+      expect(fullLoads(adapter), 1);
+      expect(walks(adapter), 1);
+    });
+
+    test('(3) a channel `fresh` while a full load is running: a '
+        'changed_since walk after it, not a second load', () async {
+      final hold = Completer<void>();
+      final adapter = GateAdapter((o) async {
+        if (firstOpenPage(o)) await hold.future;
+        return serve(o);
+      });
+      final engine = engineOver(adapter)..onNote(const ReloadNote('fresh'));
+      await pumpUntil(() => adapter.requests.isNotEmpty);
+      engine.onNote(const ReloadNote('fresh'));
+      hold.complete();
+      await engine.idle;
+      expect(fullLoads(adapter), 1);
+      final walk = adapter.requests.singleWhere(
+        (r) => r.queryParameters['changed_since'] != null,
+      );
+      // From the load's own server_time.
+      expect(walk.queryParameters['changed_since'], '2026-12-22T06:00:01.000Z');
+      expect(await store.kvGet(StoreKeys.reloadPending), isNull);
+    });
+
+    test('(4) foreground with live off walks changed_since at most once a '
+        'minute', () async {
+      await store.kvSet(
+        StoreKeys.tasksServerTime('scope=all'),
+        '2026-12-22T05:00:00Z',
+      );
+      final adapter = GateAdapter(serve);
+      final engine = engineOver(adapter, liveDown: () => true);
+      await engine.foreground();
+      expect(walks(adapter), 1);
+      nowMs += 30 * 1000;
+      await engine.foreground();
+      expect(walks(adapter), 1, reason: '30 s later: no second walk');
+      nowMs += 31 * 1000;
+      await engine.foreground();
+      expect(walks(adapter), 2, reason: '61 s after the first');
     });
   });
 }

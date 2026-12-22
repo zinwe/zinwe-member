@@ -675,6 +675,67 @@ void main() {
   // Review a1a #3: a pause (stop) and resume (start) must not turn a
   // rate-limit hold, a 4429 hold, the backoff step or live-off's recheck
   // into a ticket at every foreground.
+  group('L78(2) rewind to the stored cursor after a store reset', () {
+    test('a ready socket drops and the new auth carries the stored cursor; '
+        'the id window is cleared', () {
+      final ready = connect(LiveState(client));
+      expect(ready.cursor, '100');
+      final r1 = run(
+        ready,
+        const RewindInput(StoredCursor(subject: 'm1', cursor: '90')),
+        1000,
+      );
+      expect(r1.state.cursor, '90');
+      expect(r1.state.seen, isEmpty);
+      expect(effectOf<CloseSocketEffect>(r1.effects)?.reason, 'rewind');
+      final t = effectOf<FetchTicketEffect>(r1.effects)!;
+      final r2 = run(r1.state, TicketResultInput(t.gen, on()), 1000);
+      expect(notesOf(r2.effects), isNot(contains(const ReloadNote('fresh'))));
+      final o = effectOf<OpenSocketEffect>(r2.effects)!;
+      final r3 = run(r2.state, SocketOpenInput(o.gen), 1000);
+      expect(effectOf<SendEffect>(r3.effects)!.frame['cursor'], '90');
+    });
+
+    test('nothing stored (a new store): the next ticket starts from head and '
+        'says fresh', () {
+      final ready = connect(LiveState(client));
+      final r1 = run(ready, const RewindInput(null), 1000);
+      expect(r1.state.cursor, isNull);
+      final t = effectOf<FetchTicketEffect>(r1.effects)!;
+      final r2 = run(r1.state, TicketResultInput(t.gen, on()), 1000);
+      expect(notesOf(r2.effects), contains(const ReloadNote('fresh')));
+      expect(r2.state.cursor, '100');
+    });
+
+    test('idle: no effects; the next start uses the rewound cursor', () {
+      final r1 = run(
+        LiveState(client),
+        const RewindInput(StoredCursor(subject: 'm1', cursor: '70')),
+      );
+      expect(r1.effects, isEmpty);
+      expect(r1.state.phase, LivePhase.idle);
+      final r2 = run(r1.state, const StartInput());
+      final t = effectOf<FetchTicketEffect>(r2.effects)!;
+      final r3 = run(r2.state, TicketResultInput(t.gen, on()));
+      final o = effectOf<OpenSocketEffect>(r3.effects)!;
+      final r4 = run(r3.state, SocketOpenInput(o.gen));
+      expect(effectOf<SendEffect>(r4.effects)!.frame['cursor'], '70');
+    });
+
+    test('a long-poll in flight is aborted and a new ticket asked for', () {
+      final r0 = afterTicket(on({'transport': 'poll'}));
+      expect(r0.state.phase, LivePhase.polling);
+      expect(effectOf<PollEffect>(r0.effects), isNotNull);
+      final r1 = run(
+        r0.state,
+        const RewindInput(StoredCursor(subject: 'm1', cursor: '60')),
+      );
+      expect(effectOf<AbortPollEffect>(r1.effects), isNotNull);
+      expect(effectOf<FetchTicketEffect>(r1.effects), isNotNull);
+      expect(r1.state.cursor, '60');
+    });
+  });
+
   group('pause and resume keep the waits', () {
     test('ticket 429 retry_after 30 → stop → start at +5 s waits the rest', () {
       final limited = afterTicket(

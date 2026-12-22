@@ -16,6 +16,7 @@ final class VersionGateState {
     this.latestVersion,
     this.storeUrl,
     this.message,
+    this.chatClientRefDedupe = false,
   });
 
   /// This version may no longer be used: only the update screen shows.
@@ -27,6 +28,10 @@ final class VersionGateState {
   final String? latestVersion;
   final String? storeUrl;
   final String? message;
+
+  /// The server said it de-duplicates chat line `client_ref`s (core C49,
+  /// L78(1)). Off until a version check answered with it.
+  final bool chatClientRefDedupe;
 }
 
 final versionGateProvider = NotifierProvider<VersionGate, VersionGateState>(
@@ -52,6 +57,7 @@ class VersionGate extends Notifier<VersionGateState> {
       latestVersion: e.latestVersion ?? state.latestVersion,
       storeUrl: e.storeUrl ?? state.storeUrl,
       message: e.detail ?? state.message,
+      chatClientRefDedupe: state.chatClientRefDedupe,
     );
   }
 
@@ -69,6 +75,7 @@ class VersionGate extends Notifier<VersionGateState> {
         latestVersion: info.latestVersion,
         storeUrl: info.storeUrl,
         message: info.message,
+        chatClientRefDedupe: info.chatClientRefDedupe,
       );
     } on ApiError {
       // keep the current state

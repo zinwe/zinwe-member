@@ -15,6 +15,7 @@ import 'store_fixtures.dart';
 
 void main() {
   group('a1b review', _a1b);
+  group('L78(1) chat_client_ref_dedupe', _dedupe);
 
   var nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
   late LocalStore store;
@@ -917,4 +918,180 @@ void _a1b() {
     await running;
     expect(trail(adapter), ['POST /api/member/chat/7/messages/']);
   });
+}
+
+void _dedupe() {
+  var nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
+  late LocalStore store;
+  var dedupe = true;
+
+  setUp(() {
+    nowMs = DateTime.utc(2026, 12, 22, 6).millisecondsSinceEpoch;
+    store = memoryStore(nowMicros: () => nowMs * 1000);
+    dedupe = true;
+  });
+
+  Outbox outboxOver(GateAdapter adapter) {
+    final apis = Apis(adapter);
+    final outbox = Outbox(
+      store: store,
+      chat: apis.chat,
+      tasks: apis.tasks,
+      selfMemberId: () async => 4,
+      chatRefDedupe: () => dedupe,
+      nowMs: () => nowMs,
+      autoRun: false,
+    );
+    addTearDown(outbox.dispose);
+    return outbox;
+  }
+
+  Map<String, Object?> bodyOf(RequestOptions o) =>
+      (o.data is String ? jsonDecode(o.data as String) : o.data)
+          as Map<String, Object?>;
+
+  List<String> trail(GateAdapter a) => [
+    for (final r in a.requests) '${r.method} ${r.path}',
+  ];
+
+  const thread = '/api/member/chat/7/messages/';
+
+  /// The first POST drops after it went out; GET finds nothing; later
+  /// POSTs echo the line (the server de-duplicates the same client_ref).
+  GateAdapter dropFirst({int drops = 1}) {
+    var posts = 0;
+    return GateAdapter((o) async {
+      if (o.method == 'GET') return (200, <Object?>[]);
+      if (posts++ < drops) return dropped(o);
+      final b = bodyOf(o);
+      return (
+        201,
+        lineJson(
+          90,
+          body: '${b['body']}',
+          clientRef: b['client_ref'] as String?,
+        ),
+      );
+    });
+  }
+
+  test('a dropped chat line goes again without a read while the server '
+      'de-duplicates, with the same client_ref', () async {
+    final adapter = dropFirst();
+    final outbox = outboxOver(adapter);
+    final ref = await outbox.sendLine('g7', 'On my way');
+    await outbox.run();
+    final op = (await outbox.ops()).single;
+    expect(op.state, OutboxState.ready);
+    expect(Outbox.droppedAt(op), nowMs);
+    nowMs += 2000;
+    await outbox.run();
+    expect(trail(adapter), ['POST $thread', 'POST $thread']);
+    expect(
+      [for (final r in adapter.requests) bodyOf(r)['client_ref']],
+      [ref, ref],
+    );
+    expect(await outbox.ops(), isEmpty);
+    expect((await store.lines('g7')).single.body, 'On my way');
+  });
+
+  test(
+    'without the flag a dropped chat line is read first (as before)',
+    () async {
+      dedupe = false;
+      final adapter = dropFirst();
+      final outbox = outboxOver(adapter);
+      await outbox.sendLine('g7', 'On my way');
+      await outbox.run();
+      expect((await outbox.ops()).single.state, OutboxState.unsure);
+      nowMs += 2000;
+      await outbox.run();
+      expect(trail(adapter), ['POST $thread', 'GET $thread', 'POST $thread']);
+      expect(await outbox.ops(), isEmpty);
+    },
+  );
+
+  test('the flag gone by the retry: read first', () async {
+    final adapter = dropFirst();
+    final outbox = outboxOver(adapter);
+    await outbox.sendLine('g7', 'On my way');
+    await outbox.run();
+    dedupe = false;
+    nowMs += 2000;
+    await outbox.run();
+    expect(trail(adapter), ['POST $thread', 'GET $thread', 'POST $thread']);
+  });
+
+  test('past the window from the first drop: read first, even after '
+      'later failures that never reached the server', () async {
+    var step = 0;
+    final adapter = GateAdapter((o) async {
+      if (o.method == 'GET') return (200, <Object?>[]);
+      step++;
+      if (step == 1) return dropped(o);
+      if (step == 2) return offline(o);
+      final b = bodyOf(o);
+      return (
+        201,
+        lineJson(90, body: '${b['body']}', clientRef: '${b['client_ref']}'),
+      );
+    });
+    final outbox = outboxOver(adapter);
+    await outbox.sendLine('g7', 'On my way');
+    final firstDrop = nowMs;
+    await outbox.run();
+    nowMs += 5 * 60 * 1000;
+    await outbox.run(); // offline: stays ready, keeps the first drop time
+    final op = (await outbox.ops()).single;
+    expect((op.state, Outbox.droppedAt(op)), (OutboxState.ready, firstDrop));
+    nowMs = firstDrop + Outbox.dedupeWindow.inMilliseconds + 1;
+    await outbox.run();
+    expect(trail(adapter), [
+      'POST $thread',
+      'POST $thread',
+      'GET $thread',
+      'POST $thread',
+    ]);
+    expect(await outbox.ops(), isEmpty);
+  });
+
+  test('a second drop inside the window keeps the first drop time', () async {
+    final adapter = dropFirst(drops: 2);
+    final outbox = outboxOver(adapter);
+    await outbox.sendLine('g7', 'On my way');
+    final firstDrop = nowMs;
+    await outbox.run();
+    nowMs += 60 * 1000;
+    await outbox.run();
+    final op = (await outbox.ops()).single;
+    expect((op.state, Outbox.droppedAt(op)), (OutboxState.ready, firstDrop));
+    expect(trail(adapter), ['POST $thread', 'POST $thread']);
+  });
+
+  test(
+    'task ops are not chat lines: a dropped action is still read first',
+    () async {
+      var posts = 0;
+      final adapter = GateAdapter((o) async {
+        if (o.method == 'GET') {
+          return (
+            200,
+            taskJson(
+              5,
+              3,
+              extra: {
+                'me': {'member_id': 4},
+              },
+            ),
+          );
+        }
+        if (posts++ == 0) return dropped(o);
+        return (200, taskJson(5, 4, status: 'progress'));
+      });
+      final outbox = outboxOver(adapter);
+      await outbox.taskAction(5, 'start', heldRev: 3);
+      await outbox.run();
+      expect((await outbox.ops()).single.state, OutboxState.unsure);
+    },
+  );
 }

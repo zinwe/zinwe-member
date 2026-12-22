@@ -140,6 +140,10 @@ final class LiveClient {
   /// Network back or woke: reconnect at once, resume from the cursor.
   void wake() => _dispatch(const WakeInput());
 
+  /// Back to the store's cursor (null: none held) after a store reset or a
+  /// batch that rolled back (L78(2)); reconnects at once while connected.
+  void rewind(StoredCursor? stored) => _dispatch(RewindInput(stored));
+
   /// Typing in room `g<id>`, `a<member id>` or `t<task id>` (§3.9).
   void typing(String room, {required bool on}) =>
       _dispatch(TypingInput(room, on: on));

@@ -304,6 +304,28 @@ void main() {
       },
     );
 
+    test('L78(1): chat_client_ref_dedupe is on only when the server says '
+        'true; a later check without it turns it off', () async {
+      final adapter = ScriptAdapter()
+        ..on('GET', '/api/app/version/', 200, {
+          'update': 'none',
+          'chat_client_ref_dedupe': true,
+        })
+        ..on('GET', '/api/app/version/', 200, {
+          'update': 'none',
+          'chat_client_ref_dedupe': 'true',
+        })
+        ..on('GET', '/api/app/version/', 200, {'update': 'none'});
+      final c = makeContainer(tokens: MemoryTokenStore(), adapter: adapter);
+      expect(c.read(versionGateProvider).chatClientRefDedupe, isFalse);
+      await c.read(versionGateProvider.notifier).check();
+      expect(c.read(versionGateProvider).chatClientRefDedupe, isTrue);
+      await c.read(versionGateProvider.notifier).check();
+      expect(c.read(versionGateProvider).chatClientRefDedupe, isFalse);
+      await c.read(versionGateProvider.notifier).check();
+      expect(c.read(versionGateProvider).chatClientRefDedupe, isFalse);
+    });
+
     test('any 426 turns the update screen on; offline checks change '
         'nothing', () async {
       final adapter = ScriptAdapter()

@@ -65,9 +65,12 @@ final class OutboxNotice {
 /// Writes made offline, kept in drift until the server has them (§6.4).
 ///
 /// * Chat lines go out in order per conversation and retry with the same
-///   `client_ref` (core C49 de-duplicates a repeat for 10 minutes; past that,
-///   or before the server has it, a line whose answer was lost is first
-///   looked for in the thread).
+///   `client_ref`. A line whose answer was lost is first looked for in the
+///   thread, except after a dropped connection on a server that says it
+///   de-duplicates `client_ref` (core C49, `chat_client_ref_dedupe` from
+///   `GET /api/app/version/`, L78(1)): that line goes back to `ready` and is
+///   sent again without a read while the first try is under
+///   [dedupeWindow] old; past that it is read first again.
 /// * Ops on one task (edits, actions, thread lines) go out in order too, and
 ///   a queued edit's `if_rev` follows the `rev` the op before it returned, so
 ///   two offline edits of one task never conflict with each other.
@@ -93,6 +96,7 @@ final class Outbox {
     required this.chat,
     required this.tasks,
     this.selfMemberId,
+    this.chatRefDedupe,
     int Function()? nowMs,
     Random? random,
     this.onError,
@@ -106,6 +110,10 @@ final class Outbox {
 
   /// This member's id (to find an own line in a thread), when known.
   final Future<int?> Function()? selfMemberId;
+
+  /// True while the server advertises `chat_client_ref_dedupe` (L78(1)).
+  /// Asked at the moment it matters, so a later version check counts.
+  final bool Function()? chatRefDedupe;
   final int Function() _nowMs;
   final Random _random;
   final void Function(Object error, StackTrace stack)? onError;
@@ -124,6 +132,22 @@ final class Outbox {
   /// Lines and tasks this far before an op's time still count as "that
   /// op" when looking for it on the server (phone and server clocks).
   static const Duration clockSkew = Duration(minutes: 2);
+
+  /// How long after a dropped POST a chat line may still go again without
+  /// a read: the server's 10 minutes (core C49) less a margin for clocks
+  /// and a slow request.
+  static const Duration dedupeWindow = Duration(minutes: 9);
+
+  /// `last_error` of a chat line put back to `ready` after a dropped
+  /// connection on a de-duplicating server; `@<ms>` is when it dropped.
+  static const String droppedMark = 'dropped, server de-duplicates';
+
+  /// When the first dropped POST of [row] went out, if it carries the mark.
+  static int? droppedAt(OutboxRow row) {
+    final why = row.lastError;
+    if (why == null || !why.startsWith('$droppedMark@')) return null;
+    return int.tryParse(why.substring(droppedMark.length + 1));
+  }
 
   final StreamController<OutboxNotice> _notices = StreamController.broadcast();
   Future<void>? _running;
@@ -401,8 +425,24 @@ final class Outbox {
   /// task keep theirs (a1b #4).
   static bool _ordered(OutboxRow row) => _isLine(row) || _onTask(row);
 
+  bool _serverDedupes() {
+    try {
+      return chatRefDedupe?.call() ?? false;
+    } on Object {
+      return false;
+    }
+  }
+
   Future<_Outcome> _send(OutboxRow row, int now) async {
-    final wasUnsure = row.state == OutboxState.unsure;
+    var wasUnsure = row.state == OutboxState.unsure;
+    final dropped = droppedAt(row);
+    if (!wasUnsure && dropped != null) {
+      // An earlier POST may have landed. The server repeats it only inside
+      // its window and only while it still de-duplicates: else read first.
+      if (!_serverDedupes() || now - dropped > dedupeWindow.inMilliseconds) {
+        wasUnsure = true;
+      }
+    }
     final attempts = row.attempts + 1;
     if (now - row.createdAt > giveUpAfter.inMilliseconds) {
       await _fail(row, 'not sent for 24 hours');
@@ -792,14 +832,18 @@ final class Outbox {
     switch (e) {
       case NetworkError(:final beforeSend):
         // Only a connection that never opened is surely not on the server;
-        // a dropped one may have landed (a1b #3). Either way the network is
-        // gone: stop this pass.
+        // a dropped one may have landed (a1b #3), unless it is a chat line
+        // on a server that de-duplicates its `client_ref` (L78(1)): that
+        // goes again without a read. Either way the network is gone: stop
+        // this pass.
+        final resend =
+            !beforeSend && !reading && _isLine(row) && _serverDedupes();
         await _later(
           row,
-          keep(beforeSend ? OutboxState.ready : OutboxState.unsure),
+          keep(beforeSend || resend ? OutboxState.ready : OutboxState.unsure),
           attempts,
           now,
-          'network',
+          resend ? '$droppedMark@${droppedAt(row) ?? now}' : 'network',
         );
         return _Outcome.stop;
       case ThrottledError(:final retryAfter):
@@ -951,7 +995,13 @@ final class Outbox {
       state: Value(state),
       attempts: Value(max(attempts, 0)),
       nextTryAt: Value(now + (wait ?? backoff(attempts)).inMilliseconds),
-      lastError: Value(why),
+      // A `ready` line keeps the time of its first dropped POST, so a later
+      // failure cannot stretch the no-read window (L78(1)).
+      lastError: Value(
+        state == OutboxState.ready && droppedAt(row) != null
+            ? row.lastError
+            : why,
+      ),
     ),
   );
 

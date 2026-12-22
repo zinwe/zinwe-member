@@ -88,6 +88,19 @@ final class SyncEngine {
 
   /// A reload is queued or running (start / foreground do not add another).
   int _reloads = 0;
+
+  /// Local ms of the last `changed_since` walk foreground started while
+  /// live was down (L78(4): at most one per [liveDownWalkEvery]).
+  int? _lastDownWalkMs;
+
+  /// Foreground with live off walks `changed_since` at most this often.
+  static const Duration liveDownWalkEvery = Duration(seconds: 60);
+
+  /// A full load waits in the queue (not started yet).
+  /// Full loads running now (L78(3)).
+  int _fullLoads = 0;
+  bool get _freshQueued =>
+      _queue.any((j) => j is _ReloadJob && j.reason == 'fresh');
   Completer<void>? _idle;
 
   /// The conversation the person has open, reloaded after a resync.
@@ -108,6 +121,16 @@ final class SyncEngine {
       case EventNote(:final event):
         _enqueue(_EventJob(event));
       case ReloadNote(:final reason):
+        // A full load already waiting covers the channel's `fresh` (L78(3)):
+        // it has not started, so it reads the server after this `head`.
+        // One that is already running may have read some pages before the
+        // head: a `changed_since` walk from its `server_time` after it
+        // catches what changed meanwhile, for far less than a second load.
+        if (reason == 'fresh' && _freshQueued) return;
+        if (reason == 'fresh' && _fullLoads > 0) {
+          _enqueue(const _ReloadJob('resync'));
+          return;
+        }
         _enqueue(_ReloadJob(reason));
       case SyncedNote():
         _enqueue(const _SyncedJob());
@@ -161,7 +184,14 @@ final class SyncEngine {
     } else if (!await _loaded()) {
       _enqueue(const _ReloadJob('fresh'));
     } else if (_isLiveDown()) {
-      _enqueue(const _ReloadJob('resync'));
+      // Live off: a walk per foreground, but not more than once a minute
+      // (L78(4)); the outbox still runs every time.
+      final now = _nowMs();
+      final last = _lastDownWalkMs;
+      if (last == null || now - last >= liveDownWalkEvery.inMilliseconds) {
+        _lastDownWalkMs = now;
+        _enqueue(const _ReloadJob('resync'));
+      }
     } else {
       final loaded = int.tryParse(
         await store.kvGet(StoreKeys.chatLoadedAt) ?? '',
@@ -214,6 +244,15 @@ final class SyncEngine {
 
   /// Full load (§6.3.1): tasks open + done, conversations, admin chat.
   Future<void> fullLoad() async {
+    _fullLoads++;
+    try {
+      await _fullLoad();
+    } finally {
+      _fullLoads--;
+    }
+  }
+
+  Future<void> _fullLoad() async {
     final listed = <int>{};
     DateTime? serverTime;
     // Rows the outbox writes while the pages are read are newer than the

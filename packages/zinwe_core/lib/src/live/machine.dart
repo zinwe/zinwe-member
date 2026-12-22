@@ -318,6 +318,18 @@ final class WakeInput extends LiveInput {
   const WakeInput();
 }
 
+/// Go back to the cursor the store holds (L78(2)): the store was reset, or
+/// a batch of events could not be written and rolled back with its cursor.
+/// [stored] null = the store holds none: the next ticket starts from the
+/// server's `head` and asks for a full reload (`fresh`). The ids seen so far
+/// are forgotten, so replayed events reach the store again (it dedupes by id
+/// itself). A socket or a long-poll in flight reconnects at once, so the
+/// replay starts from that cursor and nothing in between is skipped.
+final class RewindInput extends LiveInput {
+  const RewindInput(this.stored);
+  final StoredCursor? stored;
+}
+
 final class TypingInput extends LiveInput {
   const TypingInput(this.room, {required this.on});
   final String room;
@@ -1501,6 +1513,33 @@ StepResult step(LiveState state, LiveInput input, StepContext ctx) {
         _unhealthy(d);
         _beginTicket(d);
       }
+
+    case RewindInput(:final stored):
+      if (stored != null &&
+          stored.subject.isNotEmpty &&
+          stored.cursor.isNotEmpty) {
+        s
+          ..subject = stored.subject
+          ..cursor = stored.cursor;
+      } else {
+        // Nothing stored: the next ticket takes `head` and says `fresh`.
+        s.cursor = null;
+      }
+      s.seen = const [];
+      if (s.phase.isSocket) {
+        // The server replays from the cursor the socket's auth carried:
+        // only a new socket starts from the rewound one.
+        _dropSocket(d, 1000, 'rewind');
+        _unhealthy(d);
+        _beginTicket(d);
+      } else if (s.phase == LivePhase.polling && s.pollGen != 0) {
+        // A poll in flight would move the cursor past the rewind.
+        _dropPoll(d);
+        _unhealthy(d);
+        _beginTicket(d);
+      }
+    // Idle, waiting, off, ticketing or between two polls: the next
+    // connection or poll uses the rewound cursor.
 
     case TypingInput(:final room, :final on):
       if (!(s.phase == LivePhase.synced || s.phase == LivePhase.replaying) ||
