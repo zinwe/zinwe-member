@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Android 13+: asked once after sign-in (MB6). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <!-- Approve / Decline taps on an app-drawn notification. Not
+             exported: only this app's own PendingIntents reach it. -->
+        <receiver
+            android:name="io.zinwe.core.ZinweNotifyReceiver"
+            android:exported="false" />
+    </application>
+</manifest>

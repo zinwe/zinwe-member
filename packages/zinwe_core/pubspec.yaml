@@ -1,5 +1,5 @@
 name: zinwe_core
-description: Zinwe app core (environment, token storage, session state, routing) shared by both apps.
+description: Zinwe app core (environment, token storage, session state, routing, live, store, push) shared by both apps.
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -12,6 +12,8 @@ dependencies:
   connectivity_plus: 7.3.2
   device_info_plus: 13.3.0
   drift: 2.36.0
+  firebase_core: 5.2.0
+  firebase_messaging: 17.1.0
   flutter:
     sdk: flutter
   flutter_riverpod: 3.5.0
@@ -30,3 +32,15 @@ dev_dependencies:
   flutter_lints: 6.0.0
   flutter_test:
     sdk: flutter
+
+flutter:
+  # A small Android plugin (MB6): notification channels with private
+  # lock-screen visibility, app-drawn notifications whose Approve / Decline
+  # need the phone unlocked, and the receiver that answers them in the
+  # background. flutter_local_notifications has neither (no
+  # setAuthenticationRequired, no channel lock-screen visibility).
+  plugin:
+    platforms:
+      android:
+        package: io.zinwe.core
+        pluginClass: ZinweCorePlugin

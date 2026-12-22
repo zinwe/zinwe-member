@@ -357,8 +357,11 @@ void main() {
   });
 
   group('sign out', () {
-    test('business app sign-out is local only (L54)', () async {
-      final adapter = ScriptAdapter();
+    test('business app sign-out: only this phone\'s push row goes, never '
+        '/api/auth/logout/ (L54, V15); offline still signs out', () async {
+      final adapter = ScriptAdapter()
+        ..on('DELETE', '/api/push/device/', 204)
+        ..on('DELETE', '/api/push/device/', 502);
       final tokens = MemoryTokenStore('tok');
       final c = makeContainer(
         tokens: tokens,
@@ -372,8 +375,18 @@ void main() {
       );
       await c.read(sessionControllerProvider.future);
       await c.read(sessionControllerProvider.notifier).signOut();
-      expect(adapter.requests, isEmpty);
+      expect(
+        [for (final r in adapter.requests) '${r.method} ${r.path}'],
+        ['DELETE /api/push/device/'],
+      );
+      final body = adapter.requests.single.data as Map;
+      expect(body['app'], 'zinwe_business');
+      expect(body['install_id'], isNotEmpty);
       expect(await tokens.read(), isNull);
+
+      await c.read(sessionControllerProvider.notifier).signIn('tok2');
+      await c.read(sessionControllerProvider.notifier).signOut();
+      expect(await tokens.read(), isNull, reason: 'a 502 still signs out');
     });
 
     test('sign out everywhere: server first, then this phone; offline '

@@ -17,6 +17,7 @@ export 'src/endpoints/member_chat_api.dart';
 export 'src/endpoints/member_profile_api.dart';
 export 'src/endpoints/member_sessions_api.dart';
 export 'src/endpoints/member_work_api.dart';
+export 'src/endpoints/owner_approvals_api.dart';
 export 'src/endpoints/owner_auth_api.dart';
 export 'src/endpoints/push_api.dart';
 export 'src/endpoints/tasks_api.dart';

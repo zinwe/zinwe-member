@@ -1,6 +1,7 @@
 /// Zinwe app core shared by both apps: environment and flavours, secure
 /// token storage, session state, the signed-in / signed-out router, the live
-/// channel and the encrypted offline store with its sync engine and outbox.
+/// channel, the encrypted offline store with its sync engine and outbox,
+/// and push (FCM, channels, links, the approval actions).
 library;
 
 export 'src/device/device_identity.dart';
@@ -16,6 +17,22 @@ export 'src/live/machine.dart';
 export 'src/live/order.dart';
 export 'src/live/types.dart';
 export 'src/providers.dart';
+export 'src/push/firebase_push_messaging.dart';
+export 'src/push/notify_bridge.dart';
+export 'src/push/push_background.dart'
+    show
+        ApprovalDecider,
+        ApprovalResult,
+        notificationFor,
+        publicTitleFor,
+        showDataOnly,
+        zinweFirebaseBackground,
+        zinweNotifyDispatcher;
+export 'src/push/push_channels.dart';
+export 'src/push/push_data.dart';
+export 'src/push/push_link.dart';
+export 'src/push/push_messaging.dart';
+export 'src/push/push_runtime.dart';
 export 'src/router/zinwe_router.dart';
 export 'src/session/consent_gate.dart';
 export 'src/session/member_sign_in.dart';

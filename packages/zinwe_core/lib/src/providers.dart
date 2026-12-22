@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 
+import 'device/device_identity.dart';
 import 'env/app_environment.dart';
 import 'env/app_kind.dart';
 import 'storage/token_store.dart';
@@ -79,13 +80,23 @@ final liveApiProvider = Provider<LiveApi>(
 /// Tells the server this phone signs out.
 ///
 /// * Member app: `POST /api/member/auth/logout/` ends this phone's session.
-/// * Business app: nothing. The owner shares one token with the web
-///   dashboard, so the phone only forgets it (DECISIONS L54); never
-///   `POST /api/auth/logout/` from the phone.
+/// * Business app: `DELETE /api/push/device/` for this install only. The
+///   owner shares one token with the web dashboard, so the phone only
+///   forgets it (DECISIONS L54, V15); never `POST /api/auth/logout/` from
+///   the phone.
 final serverSignOutProvider = Provider<Future<void> Function()>((ref) {
   return switch (ref.watch(appEnvironmentProvider).kind) {
     AppKind.member => ref.watch(memberAuthApiProvider).logout,
-    AppKind.business => () async {},
+    // L54 / V15: only this phone's push row goes; the owner's token stays
+    // valid for the web (never /api/auth/logout/).
+    AppKind.business => () async {
+      await ref
+          .read(pushApiProvider)
+          .unregister(
+            app: AppKind.business.apiName,
+            installId: await ref.read(installIdProvider).get(),
+          );
+    },
   };
 });
 
