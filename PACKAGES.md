@@ -41,7 +41,7 @@ Not added, on purpose:
 - **drift**: offline chat lands with the chat milestone.
 - **connectivity_plus**: not yet. Core §3.10 wants a reconnect at once on a network change
   (`LiveRuntime.wake()` exists and is tested); until the lead OKs a pin, a foreground or the 45 s idle ping
-  reconnects (review a1a #5).
+  reconnects (review a1a #14).
 
 Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `google-services.json` exists).
 

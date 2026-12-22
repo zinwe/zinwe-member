@@ -78,7 +78,7 @@ final class AppEnvironment {
   /// [path] may come from the server (`notice_url`), so only a relative path
   /// or an `https` URL on the website's own host is used; anything else
   /// (another host, `http`, `intent:`, a broken value) opens [fallback] on
-  /// the website instead (review a1a #13).
+  /// the website instead (review a1a #6).
   Uri webPage(String path, {String fallback = '/'}) {
     final base = Uri.parse(flavor.webBaseUrl);
     final parsed = Uri.tryParse(path.trim());

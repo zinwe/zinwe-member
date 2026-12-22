@@ -11,7 +11,7 @@ plugins {
 // file a release build FAILS, unless it is asked for on purpose with
 // -PallowDebugSigning=true (Gradle) or ZINWE_ALLOW_DEBUG_SIGNING=true (env, for
 // flutter build, e.g. tools\check.ps1 -Release); such a build is debug-signed, can't be
-// uploaded to Play and must never go to testers (review a1a #15). The build
+// uploaded to Play and must never go to testers (review a1a #8). The build
 // log always says which key signed a release.
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties().apply {

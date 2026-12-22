@@ -72,14 +72,14 @@ void main() {
       prod.webPage('/legal/member-notice').toString(),
       'https://zinwe.io/legal/member-notice',
     );
-    // Another host is never opened (review a1a #13): the website instead.
+    // Another host is never opened (review a1a #6): the website instead.
     expect(
       prod.webPage('https://example.com/x').toString(),
       'https://zinwe.io/',
     );
   });
 
-  // Review a1a #13: links from the server open only when safe.
+  // Review a1a #6: links from the server open only when safe.
   test('webPage keeps paths and https pages on the website; anything else '
       'opens the fallback', () {
     final dev = AppEnvironment.resolve(
@@ -137,7 +137,7 @@ void main() {
     }
   });
 
-  // Review a1a #2: the sign-in screen's line after the server signed out.
+  // Review a1a #11: the sign-in screen's line after the server signed out.
   test('sign-out reasons in plain words; the server detail wins', () {
     expect(const SessionSignedOut().message, isNull);
     expect(

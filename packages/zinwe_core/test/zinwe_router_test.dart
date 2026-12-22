@@ -47,7 +47,7 @@ void main() {
     const signedOut = AsyncData<SessionState>(SessionSignedOut());
     const loading = AsyncLoading<SessionState>();
 
-    // Review a1a #16: home never flashes before the opening notice check.
+    // Review a1a #9: home never flashes before the opening notice check.
     test('signed in with the notice check pending waits on splash', () {
       expect(
         sessionRedirect(session: signedIn, path: '/', consentChecked: false),

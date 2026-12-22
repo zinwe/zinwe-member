@@ -471,7 +471,7 @@ void main() {
       expect(sent.receiveTimeout, const Duration(seconds: 40));
     });
 
-    // The machine owns backoff (finding a1a #6/#14): a 503 or a dead
+    // The machine owns backoff (finding a1a #7/#15): a 503 or a dead
     // long-poll reaches it after one request, never three.
     test('poll and config go out once: no client retries', () async {
       final h = Harness()

@@ -58,7 +58,7 @@ String toSocketUrl(String url, Uri apiBase) {
   return '$scheme://${apiBase.authority}$path';
 }
 
-/// Whether a live URL from the ticket answer may be used (review a1a #9).
+/// Whether a live URL from the ticket answer may be used (review a1a #2).
 ///
 /// Over an `https` API (dev and prod) the ticket travels in the auth frame
 /// and in `Authorization: Live`, so only `wss`/`https` URLs on the API's own

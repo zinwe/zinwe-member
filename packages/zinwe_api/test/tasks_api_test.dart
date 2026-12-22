@@ -1,4 +1,4 @@
-// member-api T1–T5 and F5 (finding a1a #4): the task API shapes from
+// member-api T1–T5 and F5 (finding a1a #13): the task API shapes from
 // contracts/tasks.md §5/§7 and the backend serializers
 // (`z_devices/serializers_tasks.py` TaskV2Serializer, `removal_json`,
 // `task_chat_line`).

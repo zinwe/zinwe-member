@@ -104,7 +104,7 @@ void main() {
       expect(gate.version, '2027-01-05');
     });
 
-    // Review a1a #1: the notice changes mid-session. Sign-in / the opening
+    // Review a1a #10: the notice changes mid-session. Sign-in / the opening
     // check stored version A; the server now wants B. The 403 reads `me`
     // again, so the first "I agree" sends B.
     test(
@@ -190,7 +190,7 @@ void main() {
       expect(c.read(consentGateProvider).version, '2027-01-05');
     });
 
-    // Review a1a #16: a cold start holds splash (and live) until the first
+    // Review a1a #9: a cold start holds splash (and live) until the first
     // notice check answers, fails, or the wait runs out.
     test('opening signed in: unchecked until me answers; signed out and '
         'sign-in are checked', () async {

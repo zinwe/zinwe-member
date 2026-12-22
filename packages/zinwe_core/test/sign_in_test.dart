@@ -188,7 +188,7 @@ void main() {
     expect(c.read(memberSignInProvider).step, SignInStep.email);
   });
 
-  // Review a1a #3 / #12: a secure-storage failure never leaves the step
+  // Review a1a #5 / #12: a secure-storage failure never leaves the step
   // spinning, and the next try works once storage does.
   group('phone storage failures', () {
     test(

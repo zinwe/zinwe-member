@@ -72,7 +72,7 @@ void main() {
     },
   );
 
-  // Review a1a #3: a blocked Keystore never fails the install id for good.
+  // Review a1a #5: a blocked Keystore never fails the install id for good.
   test('install id with storage blocked: one in-memory id this run, and '
       'storage is tried again', () async {
     final store = FlakyKeyValueStore()..failReads = true;

@@ -160,7 +160,7 @@ void main() {
     expect(store.values.containsKey('zinwe.zinwe.live.cursor'), isFalse);
   });
 
-  // Review a1a #10: pause + resume inside a 429 hold sends no ticket.
+  // Review a1a #3: pause + resume inside a 429 hold sends no ticket.
   test(
     'ticket 429 retry_after 30, pause, resume → no ticket before 30 s',
     () async {
@@ -223,7 +223,7 @@ void main() {
     expect(server.ticketCalls, 2);
   });
 
-  // Review a1a #16: on a cold start the channel waits for the notice check.
+  // Review a1a #9: on a cold start the channel waits for the notice check.
   test(
     'cold start: no ticket until the opening notice check answers',
     () async {

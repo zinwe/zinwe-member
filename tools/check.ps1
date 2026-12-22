@@ -35,7 +35,7 @@ function Invoke-Step([string]$Name, [string]$Dir, [scriptblock]$Command) {
 }
 
 # The main manifest is what release builds get: debug/profile add INTERNET on
-# their own, so a missing line only shows on a release (review a1a #8).
+# their own, so a missing line only shows on a release (review a1a #1).
 function Test-MainManifest([string]$Path) {
   Write-Host "==> manifest (release permissions, backup rules)" -ForegroundColor Cyan
   $text = Get-Content -Raw -Path $Path

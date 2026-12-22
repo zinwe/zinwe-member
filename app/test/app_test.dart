@@ -117,7 +117,7 @@ void main() {
     });
   });
 
-  // Review a1a #2: after the server ends the session, the sign-in screen
+  // Review a1a #11: after the server ends the session, the sign-in screen
   // says why (core §3.13), in the server's words when it sent some.
   group('signed out by the server', () {
     testWidgets('app access off → sign-in with the reason line', (
@@ -217,7 +217,7 @@ void main() {
       expect(rig.updater.calls.single, memberAppStoreUrl);
     });
 
-    // Review a1a #13: a server store_url that is not an https Play link
+    // Review a1a #6: a server store_url that is not an https Play link
     // (or does not parse) opens our own Play page; the button never spins.
     testWidgets('a strange store_url opens our own Play page', (tester) async {
       for (final bad in [
@@ -371,7 +371,7 @@ void main() {
     expect(lastUsedLabel(DateTime(2025, 11, 2), now), '2 Nov 2025');
   });
 
-  // Review a1a #7: no "Last used active now", months keep their capital.
+  // Review a1a #16: no "Last used active now", months keep their capital.
   test('the other-phone subtitle reads as a sentence', () {
     final now = DateTime(2026, 12, 10, 15);
     expect(lastUsedLine(null, now), 'Not used yet');

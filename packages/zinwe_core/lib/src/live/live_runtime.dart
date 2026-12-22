@@ -113,7 +113,7 @@ class LiveRuntime extends Notifier<LiveStatus> {
 
   /// Network back: reconnect at once (core §3.10).
   ///
-  /// Known gap (review a1a #5): nothing calls this yet, because no
+  /// Known gap (review a1a #14): nothing calls this yet, because no
   /// connectivity plugin is pinned (PACKAGES.md). Until one is, a network
   /// switch reconnects through the 45 s idle ping or the backoff, and every
   /// app foreground (resume → `visible`) reconnects at once.

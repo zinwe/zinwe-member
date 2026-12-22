@@ -3,7 +3,7 @@
 /// The value comes from the server (the 426 body or the version check), so
 /// only an `https` Google Play link is opened; anything else (another host,
 /// `http`, `market:`, a malformed value) falls back to [fallback], the app's
-/// own Play page (review a1a #13).
+/// own Play page (review a1a #6).
 Uri safeStoreUrl(String? raw, {required Uri fallback}) {
   final text = raw?.trim() ?? '';
   if (text.isEmpty) return fallback;

@@ -672,7 +672,7 @@ void main() {
     );
   });
 
-  // Review a1a #10: a pause (stop) and resume (start) must not turn a
+  // Review a1a #3: a pause (stop) and resume (start) must not turn a
   // rate-limit hold, a 4429 hold, the backoff step or live-off's recheck
   // into a ticket at every foreground.
   group('pause and resume keep the waits', () {

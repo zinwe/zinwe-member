@@ -154,7 +154,7 @@ void main() {
     expect(appHeader, 'zinwe/1.7.0 (android; 42)');
   });
 
-  // Review a1a #9: tickets never travel in clear text or to another host.
+  // Review a1a #2: tickets never travel in clear text or to another host.
   group('TLS only over an https API', () {
     final api = Uri.parse('https://dev.backend.zinwe.io');
     test('which live URLs pass', () {
