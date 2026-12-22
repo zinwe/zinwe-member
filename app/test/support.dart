@@ -95,6 +95,8 @@ final class Rig {
   final FakeLiveServer server;
   final FakeOpener opener = FakeOpener();
   final FakeUpdater updater = FakeUpdater(UpdateOutcome.started);
+  FakePushMessaging push = FakePushMessaging(available: false);
+  final FakeNotifyBridge notify = FakeNotifyBridge();
   DateTime now = DateTime.utc(2026, 12, 10, 9);
 
   Future<void> pump(WidgetTester tester) async {
@@ -125,6 +127,9 @@ final class Rig {
           clockProvider.overrideWithValue(() => now),
           linkOpenerProvider.overrideWithValue(opener),
           appUpdaterProvider.overrideWithValue(updater),
+          pushMessagingProvider.overrideWithValue(push),
+          notifyBridgeProvider.overrideWithValue(notify),
+          notifyDispatcherHandleProvider.overrideWithValue(null),
         ],
         child: const ZinweApp(),
       ),

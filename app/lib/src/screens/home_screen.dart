@@ -5,8 +5,8 @@ import 'package:zinwe_ui/zinwe_ui.dart';
 
 import '../routes.dart';
 
-/// Placeholder for the signed-in home. "Today" comes with its milestone;
-/// Profile (sign out, signed-in phones) is reachable from here.
+/// Placeholder for the signed-in home. "Today" and the bottom bar come with
+/// MB13/MB14; Chats, Tasks and Profile are reachable from here.
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
@@ -15,6 +15,16 @@ class HomeScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         actions: [
+          IconButton(
+            tooltip: 'Chats',
+            onPressed: () => context.push(AppRoutes.chats),
+            icon: const Icon(Icons.chat_bubble_outline),
+          ),
+          IconButton(
+            tooltip: 'Tasks',
+            onPressed: () => context.push(AppRoutes.tasks),
+            icon: const Icon(Icons.check_circle_outline),
+          ),
           IconButton(
             tooltip: 'Profile',
             onPressed: () => context.push(AppRoutes.profile),

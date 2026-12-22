@@ -9,7 +9,12 @@ Future<void> main() async {
   final environment = await AppEnvironment.load(AppKind.member);
   runApp(
     ProviderScope(
-      overrides: [appEnvironmentProvider.overrideWithValue(environment)],
+      overrides: [
+        appEnvironmentProvider.overrideWithValue(environment),
+        // MB6: FCM when this build has a Firebase config; without one push
+        // answers "unavailable" and the live channel carries everything.
+        pushMessagingProvider.overrideWithValue(FirebasePushMessaging()),
+      ],
       child: const ZinweApp(),
     ),
   );

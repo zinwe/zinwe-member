@@ -19,7 +19,7 @@ zinwe-member/
 │  │                         live client (lib/src/live, fake server in lib/testing.dart), router (go_router),
 │  │                         encrypted offline store + sync engine + outbox (lib/src/store)
 │  ├─ zinwe_ui/              design tokens, theme, base widgets
-│  └─ zinwe_features/        shared feature screens (empty until A1: chat, tasks, notes)
+│  └─ zinwe_features/        shared feature screens: chat (MB9a) and tasks (MB10a) over the store
 └─ tools/
    ├─ check.ps1              format + analyze + test everything (-Build for APKs)
    └─ copy-firebase.ps1      copy google-services.json from the vault into the flavours
@@ -120,7 +120,12 @@ To turn Firebase on locally, copy the files from the vault (`..\.claude\vault\fi
 
 Default vault names: `google-services-io.zinwe.app.dev.json` (dev) and `google-services-io.zinwe.app.json` (prod).
 The script checks each file belongs to the right package ID and that the destination is gitignored, and never prints
-the contents. Firebase messaging itself (push) is added in A1.
+the contents.
+
+Push (MB6, `zinwe_core/lib/src/push`): the app overrides `pushMessagingProvider` with `FirebasePushMessaging()`.
+Without a `google-services.json` the build still runs: `init()` answers false, push reads "unavailable" and the live
+channel carries everything. Channels, the lock-screen text and the Business Approve / Decline actions are drawn by
+zinwe_core's own Android plugin (`io.zinwe.core`), so both apps get them by depending on the package.
 
 ## Signing
 
@@ -163,4 +168,6 @@ says which key signed a release.
 
 A1 in progress. Built from the OK'd member boards (Gate P, L58): sign-in (email, code, choose team), member
 notice, Update Zinwe, Profile (partial: who, signed-in phones, notice, sign out). The live client runs while
-signed in. Today, chat, tasks and push come in later milestones. See `CHANGELOG.md`.
+signed in; push registers this phone and a tapped notification opens its screen; chats and tasks (shared screens
+from zinwe_features) are reachable from the placeholder Home. Today, the bottom bar and Work come with A2. See
+`CHANGELOG.md`.

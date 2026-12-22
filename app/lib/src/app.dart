@@ -6,6 +6,7 @@ import 'package:zinwe_core/zinwe_core.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
 import 'router.dart';
+import 'routes.dart';
 
 /// Zinwe, the member app.
 class ZinweApp extends ConsumerStatefulWidget {
@@ -26,12 +27,18 @@ class _ZinweAppState extends ConsumerState<ZinweApp> {
   @override
   Widget build(BuildContext context) {
     final environment = ref.watch(appEnvironmentProvider);
+    final router = ref.watch(appRouterProvider);
     return LiveLifecycle(
-      child: MaterialApp.router(
-        title: environment.displayName,
-        theme: ZinweTheme.light(),
-        debugShowCheckedModeBanner: false,
-        routerConfig: ref.watch(appRouterProvider),
+      // MB6: push on this phone; a tapped notification opens its screen
+      // (§3.2) once the gates let the person in.
+      child: PushHost(
+        onOpen: (target) => router.go(pushLocation(target)),
+        child: MaterialApp.router(
+          title: environment.displayName,
+          theme: ZinweTheme.light(),
+          debugShowCheckedModeBanner: false,
+          routerConfig: router,
+        ),
       ),
     );
   }

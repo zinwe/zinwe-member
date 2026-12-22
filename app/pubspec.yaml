@@ -20,6 +20,8 @@ dependencies:
     path: ../packages/zinwe_api
   zinwe_core:
     path: ../packages/zinwe_core
+  zinwe_features:
+    path: ../packages/zinwe_features
   zinwe_ui:
     path: ../packages/zinwe_ui
 

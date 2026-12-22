@@ -3,6 +3,31 @@
 Shared packages (`packages/*`) are released together as tag `core-vX.Y.Z`.
 The member app has its own version in `app/pubspec.yaml`.
 
+## Unreleased (next tag core-v0.3.0) · 2026-12-22 (A1 slot 3: MB6, MB9a, MB10a, L78)
+
+- `zinwe_core` MB6, push (specs/v20.md §3, core §5): `PushMessaging` with `FirebasePushMessaging` (no Firebase
+  config → push "unavailable", the app still runs) and fakes; the five channels per app with private lock-screen
+  visibility; `PUT /api/push/device/` while signed in (members once the notice is accepted, never while an update
+  is required), a rotated token sent again, a failed PUT retried on resume, the FCM token deleted on sign-out; the
+  Business sign-out sends `DELETE /api/push/device/` for this install only (L54, V15); a push in front with
+  `data.cursor` wakes the live channel and is never stored (C44); the link router maps only the §3.2 table
+  (`resolvePushLink` → `PushTarget`, never a URL); data-only owner approvals are drawn by zinwe_core's Android plugin
+  with Approve / Decline built with `setAuthenticationRequired(true)` and answered in a headless engine
+  (`zinweNotifyDispatcher`, `only_if_pending`, 409 → "Already answered"). `zinwe_api` `OwnerApprovalsApi`.
+- `zinwe_core` L78: (1) the outbox reads `chat_client_ref_dedupe` from `GET /api/app/version/` and only then lets a
+  chat line go back to ready after a dropped connection without a read; (2) the live machine takes "rewind to the
+  stored cursor" (store open, a batch that rolled back); (3) a channel `fresh` while a full load is queued is
+  dropped; (4) foreground with live off walks `changed_since` at most once per 60 s.
+- `zinwe_features` MB9a chat: `ChatListScreen`, `ChatThreadScreen` (Seen ticks L43, typing, reply, edit within 15
+  min, delete, retry, older pages, no emoji L45), `StoreChatRepo` (edits, deletes, mute and pin written to the store
+  from the answer; the open thread catches up over REST, §6.3.5; the admin chat allows no line actions).
+- `zinwe_features` MB10a tasks: `TasksScreen` (D2 / L28 order, "Done · Undo" toast, Undo m:ss from the server
+  clock or the stored offset), the one add-task sheet (Who = Me, L39), `TaskOpenScreen`; `StoreTasksRepo` (done and
+  ticks through the outbox, Undo sent at once, never queued, D1).
+- `zinwe_api`: `editJson`, `deleteLineJson`, `setFlagsJson` (member chat C6, C7, C3 as sent).
+- App: push wired (`FirebasePushMessaging`, `PushHost`), routes `/chats`, `/chats/<key>`, `/tasks`, `/tasks/<id>`
+  for the shared screens, a tapped push opens its screen (Work targets open Home until MB15).
+
 ## Unreleased (next tag core-v0.2.0) · app 0.1.0+1 · 2026-12-22 (A1 slot 2: MB5a, MB5b, MB8, L75)
 
 - `zinwe_core` MB5a, the offline store (specs/v20.md §6.1–6.3): one encrypted drift database per signed-in
