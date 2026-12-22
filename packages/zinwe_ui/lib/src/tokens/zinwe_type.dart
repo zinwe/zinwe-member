@@ -95,4 +95,74 @@ abstract final class ZinweType {
     color: ZinweColors.ink,
     fontFeatures: [FontFeature.tabularFigures()],
   );
+
+  /// 20/700, a sheet title (app AddTask board).
+  static const TextStyle sheetTitle = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 20,
+    fontWeight: FontWeight.w700,
+    height: 26 / 20,
+    color: ZinweColors.ink,
+  );
+
+  /// 15/400, a chat line (app ChatThread board).
+  static const TextStyle chat = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 15,
+    fontWeight: FontWeight.w400,
+    height: 21 / 15,
+    color: ZinweColors.ink,
+  );
+
+  /// 16/600, an open task's title (app Tasks board).
+  static const TextStyle cardTitle = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 16,
+    fontWeight: FontWeight.w600,
+    height: 22 / 16,
+    color: ZinweColors.ink,
+  );
+
+  /// 15/500, a done task's title.
+  static const TextStyle cardTitleDone = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 15,
+    fontWeight: FontWeight.w500,
+    height: 21 / 15,
+    color: ZinweColors.ink2,
+  );
+
+  /// 12/600, pills and date pills.
+  static const TextStyle pill = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    height: 18 / 12,
+  );
+
+  /// 12/600 capitals with 0.06em tracking: "OPEN · 3".
+  static const TextStyle section = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    height: 18 / 12,
+    letterSpacing: 0.72,
+    color: ZinweColors.muted,
+  );
+
+  /// 15/600 on the dark toast.
+  static const TextStyle toast = TextStyle(
+    fontFamily: family,
+    package: 'zinwe_ui',
+    fontSize: 15,
+    fontWeight: FontWeight.w600,
+    height: 21 / 15,
+    color: ZinweColors.surface,
+  );
 }

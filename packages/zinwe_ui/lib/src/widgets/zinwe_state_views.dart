@@ -15,6 +15,7 @@ class ZinweStateView extends StatelessWidget {
     this.onAction,
     this.iconColor = ZinweColors.ink2,
     this.iconBackground = ZinweColors.surface2,
+    this.primaryAction = false,
     super.key,
   });
 
@@ -25,6 +26,10 @@ class ZinweStateView extends StatelessWidget {
   final VoidCallback? onAction;
   final Color iconColor;
   final Color iconBackground;
+
+  /// The action as the orange set-up button of the app boards (an empty
+  /// list's "New task"), not an outlined one.
+  final bool primaryAction;
 
   @override
   Widget build(BuildContext context) {
@@ -41,20 +46,36 @@ class ZinweStateView extends StatelessWidget {
                 color: iconBackground,
                 shape: BoxShape.circle,
               ),
-              child: Padding(
-                padding: const EdgeInsets.all(ZinweSpacing.x4),
+              child: SizedBox.square(
+                dimension: 64,
                 child: Icon(icon, size: 28, color: iconColor),
               ),
             ),
-            const SizedBox(height: ZinweSpacing.x4),
+            const SizedBox(height: ZinweSpacing.x3),
             Text(title, style: ZinweType.heading, textAlign: TextAlign.center),
             if (message != null) ...[
-              const SizedBox(height: ZinweSpacing.x1),
+              const SizedBox(height: ZinweSpacing.x3),
               Text(message, style: ZinweType.body, textAlign: TextAlign.center),
             ],
             if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: ZinweSpacing.x5),
-              OutlinedButton(onPressed: onAction, child: Text(actionLabel)),
+              const SizedBox(height: ZinweSpacing.x3),
+              if (primaryAction)
+                FilledButton(
+                  onPressed: onAction,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: ZinweColors.accent,
+                    foregroundColor: ZinweColors.ink,
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    textStyle: ZinweType.button.copyWith(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  child: Text(actionLabel),
+                )
+              else
+                OutlinedButton(onPressed: onAction, child: Text(actionLabel)),
             ],
           ],
         ),
@@ -63,7 +84,8 @@ class ZinweStateView extends StatelessWidget {
   }
 }
 
-/// Nothing to show yet.
+/// Nothing to show yet (app Tasks board): an orange-tint circle, the
+/// title, one line of help, and the orange set-up button.
 class ZinweEmptyState extends StatelessWidget {
   const ZinweEmptyState({
     required this.title,
@@ -87,6 +109,9 @@ class ZinweEmptyState extends StatelessWidget {
     message: message,
     actionLabel: actionLabel,
     onAction: onAction,
+    iconColor: ZinweColors.warn,
+    iconBackground: ZinweColors.accentTint,
+    primaryAction: true,
   );
 }
 
@@ -163,4 +188,63 @@ class ZinweOfflineState extends StatelessWidget {
     actionLabel: 'Try again',
     onAction: onRetry,
   );
+}
+
+/// A thin line over a list while the phone is offline: what you see is the
+/// copy on this phone, and changes send when the network is back
+/// (specs/v20.md §6.4). Same look as the muted-chat note on ChatThread.
+class ZinweOfflineBanner extends StatelessWidget {
+  const ZinweOfflineBanner({
+    this.message = "You're offline. Changes send when you're back.",
+    this.waiting = 0,
+    this.onRetry,
+    super.key,
+  });
+
+  final String message;
+
+  /// Changes in the outbox: "· 2 waiting".
+  final int waiting;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = waiting > 0 ? '$message · $waiting waiting' : message;
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: Container(
+        color: ZinweColors.surface2,
+        constraints: const BoxConstraints(minHeight: ZinweSpacing.touchTarget),
+        padding: const EdgeInsets.fromLTRB(16, 4, 6, 4),
+        child: Row(
+          children: [
+            const ExcludeSemantics(
+              child: Icon(
+                Icons.cloud_off_outlined,
+                size: 16,
+                color: ZinweColors.ink2,
+              ),
+            ),
+            const SizedBox(width: ZinweSpacing.x2),
+            Expanded(
+              child: Text(
+                text,
+                style: ZinweType.body.copyWith(fontSize: 13, height: 18 / 13),
+              ),
+            ),
+            if (onRetry != null)
+              TextButton(
+                onPressed: onRetry,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, ZinweSpacing.touchTarget),
+                  foregroundColor: ZinweColors.ink,
+                ),
+                child: const Text('Retry'),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

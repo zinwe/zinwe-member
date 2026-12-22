@@ -49,4 +49,16 @@ abstract final class ZinweColors {
   /// Status "danger" text and background.
   static const Color danger = Color(0xFFC0331C);
   static const Color dangerTint = Color(0xFFFCE8E4);
+
+  /// Empty checkboxes and the dot between toast words (app boards).
+  static const Color faint = Color(0xFFA3A3A3);
+
+  /// A done task card (app Tasks board).
+  static const Color doneSurface = Color(0xFFFAFAFA);
+
+  /// "Undo" on the dark toast (app Tasks board).
+  static const Color accentOnInk = Color(0xFFF8B585);
+
+  /// Behind a sheet: ink at 45% (app AddTask board).
+  static const Color scrim = Color(0x73141210);
 }

@@ -35,4 +35,14 @@ abstract final class ZinweRadii {
 
   /// Pills and avatars.
   static const double pill = 999;
+
+  /// The dark toast (app boards).
+  static const double toast = 12;
+
+  /// Chat bubbles and app task cards; the tail corner is [bubbleTail].
+  static const double bubble = 16;
+  static const double bubbleTail = 4;
+
+  /// The top corners of a phone bottom sheet.
+  static const double sheetTop = 20;
 }
