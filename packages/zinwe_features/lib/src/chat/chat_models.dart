@@ -1,0 +1,69 @@
+import 'package:flutter/foundation.dart';
+import 'package:zinwe_ui/zinwe_ui.dart';
+
+/// One row of the chat list.
+@immutable
+final class ChatSummary {
+  const ChatSummary({
+    required this.key,
+    required this.title,
+    this.group = false,
+    this.admin = false,
+    this.unread = 0,
+    this.muted = false,
+    this.pinned = false,
+    this.lastText = '',
+    this.lastAt,
+  });
+
+  /// The store key: `g12`, or `admin` for the member's admin chat.
+  final String key;
+  final String title;
+  final bool group;
+  final bool admin;
+  final int unread;
+  final bool muted;
+  final bool pinned;
+  final String lastText;
+  final DateTime? lastAt;
+}
+
+/// One bubble of a thread: a line from the store, or a line still in the
+/// outbox.
+@immutable
+final class ChatLineView {
+  const ChatLineView({
+    required this.body,
+    required this.at,
+    this.id,
+    this.clientRef,
+    this.mine = false,
+    this.sender = '',
+    this.state = ZinweLineState.sent,
+    this.seenBy = 0,
+    this.edited = false,
+    this.deleted = false,
+    this.replyAuthor,
+    this.replyText,
+  });
+
+  /// The server id; null while in the outbox.
+  final int? id;
+
+  /// The outbox ref of a line not on the server yet.
+  final String? clientRef;
+  final String body;
+  final DateTime at;
+  final bool mine;
+  final String sender;
+  final ZinweLineState state;
+
+  /// Readers other than me (L43: "Seen" / "Seen by N").
+  final int seenBy;
+  final bool edited;
+  final bool deleted;
+  final String? replyAuthor;
+  final String? replyText;
+
+  bool get pending => id == null;
+}

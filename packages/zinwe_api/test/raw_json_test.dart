@@ -153,6 +153,41 @@ void main() {
       },
     );
 
+    test('MB9a: edit, delete and flags come back as sent', () async {
+      final h = Harness()
+        ..adapter.reply(200, {
+          ...line(3),
+          'body': 'Reached',
+          'edited_at': '2026-12-22T05:01:00Z',
+        })
+        ..adapter.reply(200, {...line(3), 'body': '', 'deleted': true})
+        ..adapter.reply(200, {
+          'id': 7,
+          'kind': 'group',
+          'name': 'Design',
+          'muted': true,
+          'extra': 1,
+        });
+      final api = MemberChatApi(h.http);
+      final edited = await api.editJson(7, 3, 'Reached');
+      expect(edited['edited_at'], '2026-12-22T05:01:00Z');
+      expect(
+        (h.adapter.last.method, h.adapter.last.path),
+        ('PATCH', '/api/member/chat/7/messages/3/'),
+      );
+      expect(bodyOf(h.adapter.last), {'body': 'Reached'});
+      final deleted = await api.deleteLineJson(7, 3);
+      expect(deleted['deleted'], isTrue);
+      expect(h.adapter.last.method, 'DELETE');
+      final flags = await api.setFlagsJson(7, muted: true);
+      expect((flags['muted'], flags['extra']), (true, 1));
+      expect(
+        (h.adapter.last.method, h.adapter.last.path),
+        ('PATCH', '/api/member/chat/7/'),
+      );
+      expect(bodyOf(h.adapter.last), {'muted': true});
+    });
+
     test('a list that is not a list of lines is a bad answer', () async {
       final h = Harness()..adapter.reply(200, {'results': <Object?>[]});
       await expectLater(

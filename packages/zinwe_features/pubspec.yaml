@@ -1,5 +1,5 @@
 name: zinwe_features
-description: Zinwe feature screens shared by both apps (chat, tasks, notes). Empty until A1.
+description: Zinwe feature screens shared by both apps (chat, tasks), over the zinwe_core store, outbox and live channel.
 version: 0.1.0
 publish_to: none
 resolution: workspace
@@ -11,8 +11,18 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_riverpod: 3.5.0
+  material_ui: 1.12.0
+  zinwe_api:
+    path: ../zinwe_api
+  zinwe_core:
+    path: ../zinwe_core
+  zinwe_ui:
+    path: ../zinwe_ui
 
 dev_dependencies:
+  dio: 5.11.1
+  drift: 2.36.0
   flutter_lints: 6.0.0
   flutter_test:
     sdk: flutter

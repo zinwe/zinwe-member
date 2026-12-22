@@ -45,12 +45,23 @@ final class MemberChatApi {
     bool? pinned,
     bool? muted,
     bool? unread,
+  }) async => parseObject(
+    await setFlagsJson(id, pinned: pinned, muted: muted, unread: unread),
+    Conversation.fromJson,
+  );
+
+  /// C3 as the server's JSON (the store keeps the chat as answered).
+  Future<Map<String, Object?>> setFlagsJson(
+    int id, {
+    bool? pinned,
+    bool? muted,
+    bool? unread,
   }) async {
     final res = await _http.patch(
       '$_chat$id/',
       body: {'pinned': ?pinned, 'muted': ?muted, 'unread': ?unread},
     );
-    return parseObject(res.data, Conversation.fromJson);
+    return _checkedOne(res.data, Conversation.fromJson);
   }
 
   /// C4: a page of lines (50 by default, at most 200).
@@ -106,18 +117,26 @@ final class MemberChatApi {
   }
 
   /// C6: edits an own line (within 15 minutes).
-  Future<ChatLine> edit(int id, int lineId, String body) async {
+  Future<ChatLine> edit(int id, int lineId, String body) async =>
+      parseObject(await editJson(id, lineId, body), ChatLine.fromJson);
+
+  /// C6 as the server's Line JSON.
+  Future<Map<String, Object?>> editJson(int id, int lineId, String body) async {
     final res = await _http.patch(
       '$_chat$id/messages/$lineId/',
       body: {'body': body},
     );
-    return parseObject(res.data, ChatLine.fromJson);
+    return _checkedOne(res.data, ChatLine.fromJson);
   }
 
   /// C7: deletes an own line for everyone.
-  Future<ChatLine> deleteLine(int id, int lineId) async {
+  Future<ChatLine> deleteLine(int id, int lineId) async =>
+      parseObject(await deleteLineJson(id, lineId), ChatLine.fromJson);
+
+  /// C7 as the server's Line JSON (`deleted: true`).
+  Future<Map<String, Object?>> deleteLineJson(int id, int lineId) async {
     final res = await _http.delete('$_chat$id/messages/$lineId/');
-    return parseObject(res.data, ChatLine.fromJson);
+    return _checkedOne(res.data, ChatLine.fromJson);
   }
 
   /// C8: marks the chat read.
