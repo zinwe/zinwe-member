@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 
 import '../device/device_identity.dart';
+import '../files/drive_uploads.dart';
+import '../files/file_providers.dart';
 import '../providers.dart';
 import '../push/push_guard.dart';
 import 'session_state.dart';
@@ -15,7 +17,9 @@ final sessionControllerProvider =
       SessionController.new,
     );
 
-/// How long sign-out waits for the push clean-up marker to be written.
+/// How long sign-out waits for each Keystore step (the push clean-up
+/// marker, the token, the upload jobs): a Keystore that hangs never holds
+/// a sign-out (L84 (5)).
 const cleanupMarkTimeout = Duration(seconds: 3);
 
 class SessionController extends AsyncNotifier<SessionState> {
@@ -124,10 +128,25 @@ class SessionController extends AsyncNotifier<SessionState> {
       // run.
     }
     try {
-      await ref.read(tokenStoreProvider).clear();
+      await ref.read(tokenStoreProvider).clear().timeout(cleanupMarkTimeout);
     } on Object {
-      // Storage blocked: the phone still treats the session as ended.
+      // Storage blocked or too slow: the phone still treats the session as
+      // ended now; the clear keeps going in the background.
     }
+    try {
+      // Uploads waiting for Drive (their session URLs and words) go even
+      // if no chat or task screen made the upload queue in this run.
+      await ref
+          .read(keyValueStoreProvider)
+          .delete(driveUploadsKey(ref.read(appEnvironmentProvider).kind))
+          .timeout(cleanupMarkTimeout);
+    } on Object {
+      // Storage blocked or too slow: the queue's own sign-out listener and
+      // the 24 h sweep still clear them.
+    }
+    // Their cached copies, opened files and picker copies: deleted in the
+    // background, so a slow disk never holds the sign-out.
+    unawaited(wipeFileCache(ref.read(fileCacheDirProvider)));
     if (!ref.mounted) return;
     state = AsyncData(SessionSignedOut(reason: reason, detail: detail));
   }
