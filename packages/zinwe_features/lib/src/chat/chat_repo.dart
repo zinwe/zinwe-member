@@ -71,8 +71,14 @@ abstract interface class ChatRepo {
   Future<void> send(String key, String body, {int? replyTo});
 
   /// Queued: a Drive file already shared in the company (`/drive`), sent
-  /// as `file_ref` (member-api C5 / A2; the server attaches a copy).
-  Future<void> sendDriveFile(String key, ChatFile file, {String body = ''});
+  /// as `file_ref` (member-api C5 / A2; the server attaches a copy), as a
+  /// reply to [replyTo] when one is in progress.
+  Future<void> sendDriveFile(
+    String key,
+    ChatFile file, {
+    String body = '',
+    int? replyTo,
+  });
 
   /// "Not sent · Tap to retry".
   Future<void> retry(String clientRef);
@@ -441,24 +447,18 @@ final class StoreChatRepo implements ChatRepo {
       outbox.sendLine(key, body, replyTo: replyTo);
 
   @override
-  Future<void> sendDriveFile(String key, ChatFile file, {String body = ''}) =>
-      outbox.sendLine(
-        key,
-        body,
-        fileRef: file.id,
-        fileShown: {
-          'id': file.id,
-          'name': file.name,
-          'size': file.size,
-          'kind': file.kind,
-          'mime': file.mime,
-          'store': file.store,
-          'drive': {'state': file.drive?.state ?? 'ready'},
-          'duration_s': ?file.durationS,
-          'mine': true,
-          'available': true,
-        },
-      );
+  Future<void> sendDriveFile(
+    String key,
+    ChatFile file, {
+    String body = '',
+    int? replyTo,
+  }) => outbox.sendLine(
+    key,
+    body,
+    replyTo: replyTo,
+    fileRef: file.id,
+    fileShown: shownFileJson(file),
+  );
 
   @override
   Future<void> retry(String clientRef) async {

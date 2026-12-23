@@ -98,8 +98,11 @@ final class FakeChatRepo implements ChatRepo {
     String key,
     ChatFile file, {
     String body = '',
+    int? replyTo,
   }) async {
-    calls.add('drive $key ${file.id} "$body"');
+    calls.add(
+      'drive $key ${file.id} "$body"${replyTo == null ? '' : ' reply:$replyTo'}',
+    );
     final e = sendError;
     if (e != null) throw e;
   }
@@ -268,6 +271,9 @@ final class FakeFilesRepo implements FilesRepo {
   Future<FilesInfo> info() async => const FilesInfo(allowed: true);
 
   @override
+  void forgetInfo() => calls.add('forget info');
+
+  @override
   Stream<List<UploadJob>> watchUploads() async* {
     yield held;
     yield* jobs.stream;
@@ -352,6 +358,9 @@ final class FakePicking implements FilePicking {
     calls.add('files');
     return next;
   }
+
+  @override
+  Future<void> clearCache() async => calls.add('clear');
 }
 
 /// A voice player that records what it was asked.

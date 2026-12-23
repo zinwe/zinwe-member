@@ -41,7 +41,7 @@ String dayStatus(Task t, String owner) {
     'approved' || 'done' => 'Done',
     'cancelled' => 'Cancelled',
     _ when total > 0 && ticked > 0 && ticked < total =>
-      'Step ${ticked + 1} of $total',
+      'Checklist · $ticked of $total done',
     'progress' => 'In progress',
     _ => 'Not started',
   };

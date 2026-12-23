@@ -122,7 +122,7 @@ void main() {
   });
 
   testWidgets('voice note: 36 bars, the length until played, then '
-      'position / length; the speed pill', (tester) async {
+      'position / length; the speed pill (1×, 48 dp)', (tester) async {
     final taps = <String>[];
     Widget bar({bool started = false, double speed = 1}) => _host(
       ZinweVoiceNoteBar(
@@ -137,15 +137,18 @@ void main() {
     );
     await tester.pumpWidget(bar());
     expect(find.text('0:31'), findsOneWidget);
-    expect(find.text('1x'), findsOneWidget);
+    expect(find.text('1×'), findsOneWidget);
+    final pill = tester.getSize(find.byKey(const ValueKey('voice-speed')));
+    expect(pill.width, greaterThanOrEqualTo(48), reason: '48 dp tap area');
+    expect(pill.height, greaterThanOrEqualTo(48));
     await tester.tap(find.bySemanticsLabel('Play voice note'));
     await tester.tap(find.byKey(const ValueKey('voice-speed')));
     expect(taps, ['play', 'speed']);
 
     await tester.pumpWidget(bar(started: true, speed: 1.5));
     expect(find.text('0:12 / 0:31'), findsOneWidget);
-    expect(find.text('1.5x'), findsOneWidget);
-    expect(ZinweVoiceNoteBar.speedLabel(2), '2x');
+    expect(find.text('1.5×'), findsOneWidget);
+    expect(ZinweVoiceNoteBar.speedLabel(2), '2×');
     expect(ZinweVoiceNoteBar.clock(const Duration(seconds: 75)), '1:15');
   });
 

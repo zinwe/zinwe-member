@@ -231,7 +231,7 @@ class _TaskOpenScreenState extends ConsumerState<TaskOpenScreen> {
               : () => unawaited(
                   _run(
                     () => repo.tick(t, s, done: !s.done),
-                    "Couldn't save that step.",
+                    "Couldn't save that checklist item.",
                   ),
                 ),
         ),

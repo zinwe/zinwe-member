@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
@@ -315,7 +316,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
               border: OutlineInputBorder(),
             ),
           ),
-          _label('Files'),
+          _label('Attachments · optional'),
           for (final f in _files)
             Padding(
               key: ValueKey('add-file-${f.id}'),
@@ -329,11 +330,17 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
             ),
           Align(
             alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              key: const ValueKey('add-drive'),
-              icon: const Icon(Icons.add_to_drive_outlined, size: 18),
-              label: const Text('Add from Google Drive'),
-              onPressed: _saving ? null : () => unawaited(_addDrive()),
+            // Drive picks follow files_send, as in the chat (v20 §1.1).
+            child: Consumer(
+              builder: (context, ref, _) => TextButton.icon(
+                key: const ValueKey('add-drive'),
+                icon: const Icon(Icons.add_to_drive_outlined, size: 18),
+                label: const Text('Add from Google Drive'),
+                onPressed:
+                    _saving || ref.watch(filesSendProvider) != FilesSend.drive
+                    ? null
+                    : () => unawaited(_addDrive()),
+              ),
             ),
           ),
           const SizedBox(height: ZinweSpacing.x2),

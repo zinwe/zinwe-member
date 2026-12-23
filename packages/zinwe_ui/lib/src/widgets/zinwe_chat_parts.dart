@@ -379,7 +379,7 @@ class ZinweFileCard extends StatelessWidget {
 
 /// A voice note (core C46, app ChatThread board): a black play circle, 36
 /// bars, the time ("0:31", then "0:12 / 0:31") and the speed pill
-/// (1x / 1.5x / 2x). [note] says why it can't play now.
+/// (1× / 1.5× / 2×). [note] says why it can't play now.
 class ZinweVoiceNoteBar extends StatelessWidget {
   const ZinweVoiceNoteBar({
     required this.bars,
@@ -415,9 +415,9 @@ class ZinweVoiceNoteBar extends StatelessWidget {
     return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
   }
 
-  /// `1x`, `1.5x`, `2x`.
+  /// `1×`, `1.5×`, `2×` (the boards' times sign).
   static String speedLabel(double speed) =>
-      '${speed == speed.roundToDouble() ? speed.toInt() : speed}x';
+      '${speed == speed.roundToDouble() ? speed.toInt() : speed}×';
 
   @override
   Widget build(BuildContext context) {
@@ -532,18 +532,29 @@ class ZinweVoiceNoteBar extends StatelessWidget {
                 key: const ValueKey('voice-speed'),
                 onTap: onSpeed,
                 borderRadius: BorderRadius.circular(ZinweRadii.pill),
-                child: Container(
-                  constraints: const BoxConstraints(minWidth: 36),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
+                // The pill stays small; its tap area is 48 dp (a11y).
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
                   ),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: ZinweColors.surface2,
-                    borderRadius: BorderRadius.circular(ZinweRadii.pill),
+                  child: Center(
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: Container(
+                      constraints: const BoxConstraints(minWidth: 36),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: ZinweColors.surface2,
+                        borderRadius: BorderRadius.circular(ZinweRadii.pill),
+                      ),
+                      child: Text(speedLabel(speed), style: ZinweType.pill),
+                    ),
                   ),
-                  child: Text(speedLabel(speed), style: ZinweType.pill),
                 ),
               ),
             ),

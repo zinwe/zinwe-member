@@ -134,8 +134,8 @@ void main() {
       file: f,
     );
 
-    testWidgets('play fetches, loads and plays; speed goes 1x → 1.5x → 2x '
-        '→ 1x', (tester) async {
+    testWidgets('play fetches, loads and plays; speed goes 1× → 1.5× → 2× '
+        '→ 1× on a 48 dp pill', (tester) async {
       final files = FakeFilesRepo();
       final voice = FakeVoice();
       await openThread(
@@ -149,7 +149,10 @@ void main() {
         voice: voice,
       );
       expect(find.text('0:31'), findsOneWidget);
-      expect(find.text('1x'), findsOneWidget);
+      expect(find.text('1×'), findsOneWidget);
+      final pill = tester.getSize(find.byKey(const ValueKey('voice-speed')));
+      expect(pill.width, greaterThanOrEqualTo(48));
+      expect(pill.height, greaterThanOrEqualTo(48));
       await tester.tap(find.bySemanticsLabel('Play voice note'));
       await tester.pumpAndSettle();
       expect(files.calls, ['fetch v-1']);
@@ -162,7 +165,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('0:12 / 0:31'), findsOneWidget);
       expect(find.bySemanticsLabel('Pause voice note'), findsOneWidget);
-      for (final want in ['1.5x', '2x', '1x']) {
+      for (final want in ['1.5×', '2×', '1×']) {
         await tester.tap(find.byKey(const ValueKey('voice-speed')));
         await tester.pump();
         expect(find.text(want), findsOneWidget);
@@ -351,13 +354,29 @@ void main() {
       expect(drive.onTap, isNotNull);
     });
 
-    testWidgets('files_send none: Camera / Gallery / Files are off', (
-      tester,
-    ) async {
-      await openThread(tester, send: FilesSend.none);
+    testWidgets('files_send none: Camera / Gallery / Files and Google Drive '
+        'are off; /drive is plain text (v20 §1.1)', (tester) async {
+      final files = FakeFilesRepo();
+      await openThread(tester, send: FilesSend.none, files: files);
+      await tester.enterText(
+        find.byKey(const ValueKey('composer-field')),
+        '/drive inv',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer-drive')), findsNothing);
+      expect(files.calls, isEmpty, reason: 'no Drive search');
+      expect(find.byKey(const ValueKey('composer-send')), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('composer-field')), '');
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('composer-plus')));
       await tester.pumpAndSettle();
-      for (final k in ['attach-camera', 'attach-gallery', 'attach-files']) {
+      for (final k in [
+        'attach-camera',
+        'attach-gallery',
+        'attach-files',
+        'attach-drive',
+      ]) {
         expect(
           tester.widget<ZinweAttachTile>(find.byKey(ValueKey(k))).onTap,
           isNull,
@@ -367,6 +386,66 @@ void main() {
         find.text('Add files from the Zinwe app on your PC.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('a chat whose kind is not known yet counts as direct: phone '
+        'uploads are refused (DR7), not sent to a 404', (tester) async {
+      final files = FakeFilesRepo();
+      final picking = FakePicking();
+      await openThread(
+        tester,
+        key: 'g99',
+        title: 'Someone',
+        files: files,
+        picking: picking,
+      );
+      await tester.tap(find.byKey(const ValueKey('composer-plus')));
+      await tester.pumpAndSettle();
+      expect(find.text(refusalText('direct_chat')), findsOneWidget);
+      expect(
+        tester
+            .widget<ZinweAttachTile>(
+              find.byKey(const ValueKey('attach-camera')),
+            )
+            .onTap,
+        isNull,
+      );
+    });
+
+    testWidgets('/drive while replying: the file goes as the reply', (
+      tester,
+    ) async {
+      final files = FakeFilesRepo(
+        hits: [FileSearchHit(file: chatFile('f-9', name: 'invoice-dec.pdf'))],
+      );
+      final repo = await openThread(
+        tester,
+        files: files,
+        lines: [
+          ChatLineView(
+            id: 40,
+            body: 'Which invoice?',
+            at: DateTime(2026, 12, 22, 14),
+            sender: 'Karan Mehta',
+          ),
+        ],
+      );
+      await tester.longPress(find.text('Which invoice?'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('composer-field')),
+        '/drive inv',
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('drive-f-9')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-send')));
+      await tester.pumpAndSettle();
+      expect(repo.calls, contains('drive g12 f-9 "" reply:40'));
+      expect(find.text('Replying to Karan Mehta'), findsNothing);
     });
 
     testWidgets('/drive in the composer: search, pick, the chip, send by '
@@ -455,6 +534,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(files.calls, ['cancel u-1', 'retry u-2']);
       expect(find.text('Not sent · Tap to retry'), findsNothing);
+    });
+
+    testWidgets('a waiting upload that hit a problem (Google busy) shows why '
+        'and Try again, with no bar', (tester) async {
+      final files = FakeFilesRepo();
+      files.held = [
+        UploadJob(
+          id: 'u-4',
+          path: '/tmp/site.jpg',
+          name: 'site.jpg',
+          size: 2400000,
+          target: const FileTarget.group(12),
+          createdAt: DateTime.utc(2026, 12, 22, 9),
+          convKey: 'g12',
+          sent: 1200000,
+          problem: 'Waiting for the connection to send this file.',
+        ),
+      ];
+      await openThread(tester, files: files);
+      expect(
+        find.text('Waiting for the connection to send this file.'),
+        findsOneWidget,
+      );
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, 'Try again'));
+      await tester.pumpAndSettle();
+      expect(files.calls, ['retry u-4']);
     });
   });
 
@@ -622,6 +728,28 @@ void main() {
     });
   });
 
+  testWidgets('AddTask: the board words "Attachments · optional"; Google '
+      'Drive is off with files_send none', (tester) async {
+    await tester.pumpWidget(
+      host(
+        Scaffold(
+          body: SingleChildScrollView(
+            child: AddTaskSheet(repo: FakeTasksRepo([]), ownerName: 'Vishal'),
+          ),
+        ),
+        const [],
+        files: FakeFilesRepo(),
+        send: FilesSend.none,
+      ),
+    );
+    expect(find.text('Attachments · optional'), findsOneWidget);
+    expect(find.text('Files'), findsNothing);
+    final add = tester.widget<TextButton>(
+      find.byKey(const ValueKey('add-drive')),
+    );
+    expect(add.onPressed, isNull);
+  });
+
   testWidgets('AddTask: files from Google Drive go as attachment_refs; one '
       'can be taken off again', (tester) async {
     final files = FakeFilesRepo(
@@ -698,6 +826,20 @@ void main() {
       await tester.pumpAndSettle();
       return repo;
     }
+
+    test('a tile part-way through its checklist says "Checklist" (L43, '
+        'L69c), not "Step"', () {
+      final t = task(
+        5,
+        status: 'progress',
+        steps: [
+          {'id': 1, 'title': 'a', 'done': true},
+          {'id': 2, 'title': 'b', 'done': false},
+          {'id': 3, 'title': 'c', 'done': false},
+        ],
+      );
+      expect(dayStatus(t, 'Vishal'), 'Checklist · 1 of 3 done');
+    });
 
     testWidgets('lanes with counts; Today shows its tiles', (tester) async {
       final repo = await openBoard(tester);

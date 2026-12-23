@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_core/zinwe_core.dart';
@@ -369,6 +370,62 @@ void main() {
       } while (now.last.pending);
       expect((now.last.id, now.last.file?.id), (2, 'f-9'));
       expect(now, hasLength(2));
+      expect(server.sent('POST', '/api/member/chat/7/messages/'), hasLength(1));
+    });
+
+    test('a1d #4: the waiting line of an upload (uploadDeliveryProvider) '
+        'draws a shared Drive file with Open on, not "isn\'t shared any '
+        'more"', () async {
+      final c = ProviderContainer.test(
+        overrides: [outboxProvider.overrideWithValue(outbox)],
+      );
+      final ready = ChatFile.fromJson({
+        'id': 'f-1',
+        'name': 'site.jpg',
+        'size': 2400,
+        'kind': 'image',
+        'mime': 'image/jpeg',
+        'store': 'drive',
+        'drive': {'state': 'ready'},
+        'state': 'ok',
+        'available': true,
+        'mine': true,
+      });
+      final job = UploadJob(
+        id: 'j1',
+        path: '/c/uploads/j1-site.jpg',
+        name: 'site.jpg',
+        size: 2400,
+        target: const FileTarget.group(7),
+        createdAt: DateTime.utc(2026, 12, 23),
+        convKey: 'g7',
+      );
+      await c.read(uploadDeliveryProvider)(job, ready);
+      final views = StreamIterator(repo.watchThread('g7'));
+      addTearDown(views.cancel);
+      expect(await views.moveNext(), isTrue);
+      final f = views.current.single.file!;
+      expect(views.current.single.pending, isTrue);
+      expect((f.available, f.onDrive, f.drive?.state), (true, true, 'ready'));
+    });
+
+    test('a1d #12: a Drive file sent while replying keeps the reply', () async {
+      final drive = ChatFile.fromJson({
+        'id': 'f-9',
+        'name': 'rate-card.pdf',
+        'size': 10,
+        'store': 'drive',
+        'drive': {'state': 'ready'},
+        'available': true,
+      });
+      server.answer = (o) {
+        final b = bodyOf(o);
+        expect(b['reply_to'], 41);
+        expect(b['file_ref'], 'f-9');
+        return (201, line(2, body: '', clientRef: '${b['client_ref']}'));
+      };
+      await repo.sendDriveFile('g7', drive, replyTo: 41);
+      await outbox.run();
       expect(server.sent('POST', '/api/member/chat/7/messages/'), hasLength(1));
     });
 

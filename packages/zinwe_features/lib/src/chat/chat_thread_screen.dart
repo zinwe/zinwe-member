@@ -268,16 +268,28 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   }
 
   Future<void> _sendDrive(ChatRepo repo, ChatFile file, String body) async {
+    final reply = _replyTo;
     _stopTyping();
-    setState(() => _driveFile = null);
+    setState(() {
+      _driveFile = null;
+      _replyTo = null;
+    });
     _text.clear();
     try {
-      await repo.sendDriveFile(widget.chatKey, file, body: body);
+      await repo.sendDriveFile(
+        widget.chatKey,
+        file,
+        body: body,
+        replyTo: reply?.id,
+      );
       await repo.saveDraft(widget.chatKey, '');
     } on Object {
       if (mounted) {
         _text.text = body;
-        setState(() => _driveFile = file);
+        setState(() {
+          _driveFile = file;
+          _replyTo = reply;
+        });
         _toast("Couldn't send that. Try again.");
       }
     }
@@ -285,9 +297,13 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
 
   /// `/drive <words>`: the words to search Drive for; null when the
   /// composer holds something else.
+  ///
+  /// Only when this member may send files through Drive (v20 §1.1:
+  /// "Attach, mic and /drive follow files_send"); else it is plain text.
   String? get _driveQuery {
     final t = _text.text;
     if (_editing != null || !t.startsWith('/drive')) return null;
+    if (ref.read(filesSendProvider) != FilesSend.drive) return null;
     if (t.length > 6 && t[6] != ' ') return null;
     return t.length > 7 ? t.substring(7) : '';
   }
@@ -298,12 +314,15 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     _focus.requestFocus();
   }
 
+  /// Where a picked file goes. While the chat's kind is not known yet (the
+  /// list is still loading, or the chat is not in it) it counts as direct:
+  /// refused under DR7 rather than sent to a 404.
   FileTarget _target() {
     final key = widget.chatKey;
     if (key == ChatRepoKeys.admin) return const FileTarget.admin();
     final id = int.tryParse(key.substring(1)) ?? 0;
     final chat = _chat;
-    return chat == null || chat.group
+    return chat != null && chat.group
         ? FileTarget.group(id)
         : FileTarget.direct(id);
   }

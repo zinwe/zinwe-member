@@ -33,6 +33,9 @@ abstract interface class FilePicking {
   Future<List<PickedFile>> camera();
   Future<List<PickedFile>> gallery();
   Future<List<PickedFile>> files();
+
+  /// Sign-out: the pickers' own cache copies go.
+  Future<void> clearCache();
 }
 
 /// Why a file can't be sent or opened, in words for the screen.
@@ -51,8 +54,12 @@ final class FileRefusal implements Exception {
 /// What the chat and task screens do with files (MB11, MB10b). The app
 /// gets [LiveFilesRepo]; tests give a fake.
 abstract interface class FilesRepo {
-  /// F1: the company's file rules (cached for the session).
+  /// F1: the company's file rules (kept for [LiveFilesRepo.infoFor], and
+  /// read again after a `drive.changed`, a sign-in or a foreground).
   Future<FilesInfo> info();
+
+  /// The rules changed (Drive connected or not): the next [info] asks.
+  void forgetInfo();
 
   /// Files on their way to Drive.
   Stream<List<UploadJob>> watchUploads();
@@ -111,15 +118,52 @@ final openLocalFileProvider =
       },
     );
 
-final filesRepoProvider = Provider<FilesRepo>(
-  (ref) => LiveFilesRepo(
+/// The file routes for this app: the member's in the member app. Zinwe
+/// Business gets [NoFilesRepo] until MB26 brings the owner routes, so an
+/// owner token never reaches `/api/member/` (a 401 there could end the
+/// owner's session).
+final filesRepoProvider = Provider<FilesRepo>((ref) {
+  switch (ref.watch(appEnvironmentProvider).kind) {
+    case AppKind.business:
+      return const NoFilesRepo();
+    case AppKind.member:
+      break;
+  }
+  final repo = LiveFilesRepo(
     api: ref.watch(memberChatApiProvider),
     uploads: ref.watch(driveUploadsProvider),
     downloader: ref.watch(fileDownloaderProvider),
     cacheDir: ref.watch(fileCacheDirProvider),
     openFile: ref.watch(openLocalFileProvider),
-  ),
-);
+  );
+  ref.listen(sessionControllerProvider, (before, now) {
+    final was = before?.value;
+    final value = now.value;
+    if (value is SessionSignedIn && was is! SessionSignedIn) repo.forgetInfo();
+    if (value is SessionSignedOut && was is SessionSignedIn) {
+      unawaited(_quietly(ref.read(filePickingProvider).clearCache));
+    }
+  });
+  // v18 §3.10: Drive connected, disconnected or broken; and a resume, when
+  // the live channel replays what was missed.
+  ref.listen(liveNotesProvider, (_, next) {
+    final note = next.value;
+    if (note is EventNote && note.event.type == 'drive.changed') {
+      repo.forgetInfo();
+    } else if (note is SyncedNote) {
+      repo.forgetInfo();
+    }
+  });
+  return repo;
+});
+
+Future<void> _quietly(Future<void> Function() f) async {
+  try {
+    await f();
+  } on Object {
+    // Best effort.
+  }
+}
 
 /// Bytes in the words the boards use: "18 MB", "2.4 MB", "512 KB".
 String fileSize(int bytes) {
@@ -159,15 +203,17 @@ String fileWhere(ChatFile f, {String? who}) {
   return out[0].toUpperCase() + out.substring(1);
 }
 
-/// Words for a refused register, a ticket or a download.
+/// Words for a refused register, a ticket or a download. The server's
+/// words win (v18 §3.6); [refusalText] only fills in when it sent none.
 String fileProblem(Object e, {String kind = 'file'}) {
   if (e is FileRefusal) return e.message;
   if (e is HttpStatusError) {
     final body = e.body;
     final reason = body is Map ? body['reason'] : null;
-    if (e.code == 'files_need_pc' && reason is String) {
-      final over = body is Map ? body['over_mb'] : null;
-      return refusalText(reason, kind: kind, overMb: over is num ? over : null);
+    if (e.code == 'files_need_pc') {
+      final said = e.detail;
+      if (said != null && said.isNotEmpty) return said;
+      return refusalText(reason is String ? reason : 'no_drive', kind: kind);
     }
     if (e.statusCode == 410) return "This file isn't shared any more.";
     final detail = e.detail;
@@ -187,7 +233,9 @@ final class LiveFilesRepo implements FilesRepo {
     required this.downloader,
     required this.cacheDir,
     required this.openFile,
-  });
+    this.infoFor = const Duration(minutes: 5),
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   final MemberChatApi api;
   final DriveUploads uploads;
@@ -195,7 +243,12 @@ final class LiveFilesRepo implements FilesRepo {
   final Future<Directory> Function() cacheDir;
   final Future<void> Function(String path, String mime) openFile;
 
+  /// How long the F1 rules are kept before they are read again.
+  final Duration infoFor;
+  final DateTime Function() _now;
+
   Future<FilesInfo>? _info;
+  DateTime? _infoAt;
   final Map<String, LinkPreview?> _previews = {};
   final Map<String, DateTime> _previewWait = {};
   final Map<String, Future<String>> _fetching = {};
@@ -203,19 +256,29 @@ final class LiveFilesRepo implements FilesRepo {
   @override
   Future<FilesInfo> info() {
     final held = _info;
-    if (held != null) return held;
+    final at = _infoAt;
+    if (held != null && at != null && _now().difference(at) < infoFor) {
+      return held;
+    }
     final f = api.filesInfo();
     _info = f;
+    _infoAt = _now();
     // A failed read is asked again next time.
     unawaited(
       f.then<void>(
         (_) {},
         onError: (Object _) {
-          _info = null;
+          if (identical(_info, f)) forgetInfo();
         },
       ),
     );
     return f;
+  }
+
+  @override
+  void forgetInfo() {
+    _info = null;
+    _infoAt = null;
   }
 
   @override
@@ -240,7 +303,13 @@ final class LiveFilesRepo implements FilesRepo {
       throw FileRefusal(fileProblem(e, kind: kind));
     }
     if (!rules.allowed) {
-      throw FileRefusal(refusalText('rule_pc'));
+      throw FileRefusal(refusalText('no_drive'));
+    }
+    // A task takes pictures, documents and files only, and no risky name
+    // (task_service FILE_KINDS): refused here, before any copy or register.
+    if ((target.kind == 'task' || target.kind == 'new_task') &&
+        !taskTakesFile(file.name, file.mime)) {
+      throw const FileRefusal(taskFileRefused);
     }
     if (rules.maxBytes > 0 && file.size > rules.maxBytes) {
       throw FileRefusal(
@@ -266,6 +335,20 @@ final class LiveFilesRepo implements FilesRepo {
       );
     } on Object catch (e) {
       throw FileRefusal(fileProblem(e, kind: kind));
+    } finally {
+      // The queue sends its own copy: the picker's copy in our cache goes
+      // now (never a file outside the app's cache).
+      await _dropPicked(file.path);
+    }
+  }
+
+  Future<void> _dropPicked(String path) async {
+    try {
+      if (!isInCache(path, await cacheDir())) return;
+      final f = File(path);
+      if (f.existsSync()) await f.delete();
+    } on Object {
+      // Gone already; the sign-out wipe catches the rest.
     }
   }
 
@@ -298,11 +381,13 @@ final class LiveFilesRepo implements FilesRepo {
     final safe = file.name.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
     final id = file.id.replaceAll(RegExp(r'[^A-Za-z0-9-]'), '');
     final path = '${dir.path}${Platform.pathSeparator}$id-$safe';
-    final held = File(path);
-    if (held.existsSync() && held.lengthSync() == file.size) return path;
-    if (!file.available) {
+    // A stopped file never opens, not even from a copy opened before.
+    if (!file.available || file.expired) {
+      _deleteQuietly(path);
       throw const FileRefusal("This file isn't shared any more.", gone: true);
     }
+    final held = File(path);
+    if (held.existsSync() && held.lengthSync() == file.size) return path;
     final FileTicket ticket;
     try {
       ticket = await api.fileTicket(file.id);
@@ -383,7 +468,7 @@ final class LiveFilesRepo implements FilesRepo {
     if (!mayPreview(url)) return null;
     if (_previews.containsKey(url)) return _previews[url];
     final wait = _previewWait[url];
-    if (wait != null && DateTime.now().isBefore(wait)) return null;
+    if (wait != null && _now().isBefore(wait)) return null;
     try {
       final p = await api.linkPreview(url);
       final card = p.title.trim().isEmpty || p.site.trim().isEmpty ? null : p;
@@ -393,13 +478,25 @@ final class LiveFilesRepo implements FilesRepo {
       if (const {400, 404, 410, 422}.contains(e.statusCode)) {
         _remember(url, null);
       } else {
-        _previewWait[url] = DateTime.now().add(const Duration(seconds: 30));
+        _askLater(url, e.retryAfter);
       }
       return null;
+    } on ThrottledError catch (e) {
+      _askLater(url, e.retryAfter);
+      return null;
     } on Object {
-      _previewWait[url] = DateTime.now().add(const Duration(seconds: 30));
+      _askLater(url, null);
       return null;
     }
+  }
+
+  /// C43: 429 / 5xx = ask later, after the server's Retry-After when it
+  /// sent one (30 s otherwise, at most 10 min).
+  void _askLater(String url, Duration? retryAfter) {
+    var wait = retryAfter ?? const Duration(seconds: 30);
+    if (wait <= Duration.zero) wait = const Duration(seconds: 30);
+    if (wait > const Duration(minutes: 10)) wait = const Duration(minutes: 10);
+    _previewWait[url] = _now().add(wait);
   }
 
   void _remember(String url, LinkPreview? card) {
@@ -439,9 +536,10 @@ final class DeviceFilePicking implements FilePicking {
       if (path == null) {
         // A content link only: copy it into the cache first.
         final dir = await cacheDir();
+        final safe = f.name.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_');
         final copy = File(
           '${dir.path}${Platform.pathSeparator}picked-'
-          '${DateTime.now().microsecondsSinceEpoch}-${f.name}',
+          '${DateTime.now().microsecondsSinceEpoch}-$safe',
         );
         final sink = copy.openWrite();
         try {
@@ -463,12 +561,71 @@ final class DeviceFilePicking implements FilePicking {
     return out;
   }
 
+  @override
+  Future<void> clearCache() async {
+    await FilePicker.clearTemporaryFiles();
+    await wipeFileCache(cacheDir);
+  }
+
   static Future<PickedFile> _fromX(XFile x) async => PickedFile(
     path: x.path,
     name: x.name,
     size: await x.length(),
     mime: x.mimeType ?? '',
   );
+}
+
+/// [FilesRepo] for an app with no file routes yet (Zinwe Business until
+/// MB26): nothing is asked of the server, every action says so.
+final class NoFilesRepo implements FilesRepo {
+  const NoFilesRepo();
+
+  static const FileRefusal _no = FileRefusal(
+    'Files come to this app in a later version.',
+  );
+
+  @override
+  Future<FilesInfo> info() async => const FilesInfo();
+
+  @override
+  void forgetInfo() {}
+
+  @override
+  Stream<List<UploadJob>> watchUploads() => Stream.value(const []);
+
+  @override
+  Future<void> upload(
+    PickedFile file, {
+    required FileTarget target,
+    String? convKey,
+    String body = '',
+    bool privateTask = false,
+  }) async => throw _no;
+
+  @override
+  Future<void> retryUpload(String jobId) async {}
+
+  @override
+  Future<void> cancelUpload(String jobId) async {}
+
+  @override
+  Future<List<FileSearchHit>> search(String q, {String? kind}) async =>
+      throw _no;
+
+  @override
+  Future<String> fetch(
+    ChatFile file, {
+    void Function(double)? onProgress,
+  }) async => throw _no;
+
+  @override
+  Future<void> openLocal(String path, {String mime = ''}) async => throw _no;
+
+  @override
+  Future<bool?> holderOnline(ChatFile file) async => null;
+
+  @override
+  Future<LinkPreview?> preview(String url) async => null;
 }
 
 /// The sender's first name: the server's `first_name`, else the first word.

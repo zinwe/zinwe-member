@@ -85,6 +85,10 @@ class UploadJobTile extends ConsumerWidget {
     final files = ref.read(filesRepoProvider);
     final failed = job.phase == UploadPhase.failed;
     final sending = job.phase == UploadPhase.sending;
+    // Waiting after a problem (a timeout, Google busy): it is tried again
+    // on its own, and Try again lets the member not wait for that.
+    final stuck = job.phase == UploadPhase.waiting && job.problem != null;
+    final stopped = failed || stuck;
     return ZinweFileCard(
       name: job.name,
       kind: fileKindOf(job.name, job.mime),
@@ -93,15 +97,13 @@ class UploadJobTile extends ConsumerWidget {
           : sending
           ? '${fileSize(job.size)} · on Google Drive'
           : '${fileSize(job.size)} · uploading to Google Drive',
-      progress: failed || sending ? null : job.progress,
-      problem: failed
-          ? job.problem
-          : (job.phase == UploadPhase.waiting ? job.problem : null),
-      onCancel: failed || sending
+      progress: stopped || sending ? null : job.progress,
+      problem: stopped ? job.problem : null,
+      onCancel: stopped || sending
           ? null
           : () => unawaited(files.cancelUpload(job.id)),
-      onRetry: failed ? () => unawaited(files.retryUpload(job.id)) : null,
-      onRemove: failed ? () => unawaited(files.cancelUpload(job.id)) : null,
+      onRetry: stopped ? () => unawaited(files.retryUpload(job.id)) : null,
+      onRemove: stopped ? () => unawaited(files.cancelUpload(job.id)) : null,
     );
   }
 }
@@ -134,7 +136,8 @@ final class AttachOther extends AttachChoice {
 
 /// The attach sheet "Add to this chat" (app ChatThread board): Camera,
 /// Gallery, Files, Google Drive, New task, A note. Camera / Gallery / Files
-/// need `files_send = drive` (BE-05); Google Drive (search) always works.
+/// need `files_send = drive` (BE-05) and no DR7 refusal; Google Drive
+/// (search) needs `files_send = drive` only (v20 §1.1).
 Future<AttachChoice?> showAttachSheet(
   BuildContext context,
   WidgetRef ref, {
@@ -145,7 +148,8 @@ Future<AttachChoice?> showAttachSheet(
 }) {
   final send = ref.read(filesSendProvider);
   final company = ref.read(companyNameProvider);
-  final canUpload = send == FilesSend.drive && refused == null;
+  final drive = send == FilesSend.drive;
+  final canUpload = drive && refused == null;
   final picking = ref.read(filePickingProvider);
   return showZinweSheet<AttachChoice>(
     context: context,
@@ -196,11 +200,13 @@ Future<AttachChoice?> showAttachSheet(
             key: const ValueKey('attach-drive'),
             icon: Icons.add_to_drive_outlined,
             label: 'Google Drive',
-            onTap: () async {
-              final nav = Navigator.of(sheet);
-              final file = await showDriveSearch(sheet);
-              if (file != null) nav.pop(AttachDrive(file));
-            },
+            onTap: drive
+                ? () async {
+                    final nav = Navigator.of(sheet);
+                    final file = await showDriveSearch(sheet);
+                    if (file != null) nav.pop(AttachDrive(file));
+                  }
+                : null,
           ),
           ZinweAttachTile(
             key: const ValueKey('attach-task'),

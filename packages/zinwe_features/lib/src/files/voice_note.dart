@@ -115,7 +115,7 @@ final voiceAudioProvider = Provider<VoiceAudio Function()>(
 );
 
 /// MB9b voice note player (core C46, web VoicePlayer): play / pause, the
-/// 36 bars, the time, 1x / 1.5x / 2x. The sound is fetched on the first
+/// 36 bars, the time, 1× / 1.5× / 2×. The sound is fetched on the first
 /// play (F4 ticket). When the sender's PC is off it says so and looks
 /// again every 30 s.
 class VoiceNotePlayer extends ConsumerStatefulWidget {
