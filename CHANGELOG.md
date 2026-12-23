@@ -27,6 +27,19 @@ The member app has its own version in `app/pubspec.yaml`.
 - `zinwe_api`: `editJson`, `deleteLineJson`, `setFlagsJson` (member chat C6, C7, C3 as sent).
 - App: push wired (`FirebasePushMessaging`, `PushHost`), routes `/chats`, `/chats/<key>`, `/tasks`, `/tasks/<id>`
   for the shared screens, a tapped push opens its screen (Work targets open Home until MB15).
+- Review a1c fixes (2026-12-23). Push: a tapped push waits until signed in, no update required and the member notice
+  accepted, then opens its screen; Approve / Decline tapped on a locked phone (Android 7-11) never sends and redraws
+  "Unlock your phone to answer"; a data-only push shows its text and actions only for a stored token and a matching
+  `subject` (else "Sign in to see this"); a sign-out whose logout / `DELETE /api/push/device/` or FCM delete failed
+  is retried on each start and resume while signed out; only break / logout asks are answerable; notification links
+  need this install's nonce. Store and chat: deleted lines keep a readable row; opening a thread walks every newer
+  page (up to 4, then the newest page fresh); a 2xx read zeroes the held unread and lines arriving in an open thread
+  are marked read; admin lines never say "edited"; a failed older page or edit loses nothing; the edit window uses
+  the server clock; `pin_limit` shows the server's sentence; ChatList "Chat" title, typing, "You:" with ticks, the
+  hold hint; thread bell and "..." menu. Tasks: "My tasks / Personal" tabs, "+ New task", "From {owner}", done lines,
+  TaskOpen status pill, From line, `seen` on open, Need help (`help` / `cantdo` with a note), Undo on the Mark done
+  toast; an Undo on a Done still queued takes it out of the outbox (`Outbox.cancelUnsent`); AddTask board words,
+  Today / Tomorrow / Pick date chips and the privacy line.
 
 ## Unreleased (next tag core-v0.2.0) · app 0.1.0+1 · 2026-12-22 (A1 slot 2: MB5a, MB5b, MB8, L75)
 
