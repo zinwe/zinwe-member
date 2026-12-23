@@ -60,6 +60,22 @@ Not added, on purpose:
 
 Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `google-services.json` exists).
 
+## Added in A1 slot 4 (MB9b, MB10b, MB11)
+
+| Package | Version | Where | Why |
+|---|---|---|---|
+| file_picker | 13.6.3 | zinwe_features | MB11: the system file picker for "Files" on the attach sheet (no storage permission) |
+| image_picker | 1.2.4 | zinwe_features | MB11: the camera intent and the system photo picker (`pickMultipleMedia`, up to 10) |
+| just_audio | 0.10.6 | zinwe_features | MB9b: voice notes at 1x / 1.5x / 2x (C46) |
+| open_filex | 5.0.0 | zinwe_features | MB10b: opens a fetched file in another app through its FileProvider |
+| path_provider | 2.1.7 | zinwe_features | same pin as zinwe_core; the cache folder for uploads waiting and opened files |
+
+**open_filex adds permissions** the app does not need: `READ_EXTERNAL_STORAGE` (maxSdk 32) and `READ_MEDIA_IMAGES` /
+`_VIDEO` / `_AUDIO`. The member app removes them in `app/android/app/src/main/AndroidManifest.xml` with
+`tools:node="remove"` (files open from the app's own cache, which its FileProvider `cache-path` covers).
+**zinwe-business must do the same** in its own manifest when it takes core-v0.4.0. None of the other four adds a
+permission; the Camera tile needs `<queries>` for `android.media.action.IMAGE_CAPTURE` (added in the app).
+
 ## Added later (roadmap "Packages we use")
 
 | Need | Package | Step |
@@ -70,9 +86,9 @@ Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `goog
 | Device name / OS for sign-in `ClientInfo` | device_info_plus | A1 (added, MB2) |
 | Fingerprint before a Secret card shows | local_auth | A2 |
 | Share from WhatsApp and other apps | receive_sharing_intent | A2 |
-| Voice notes | record, just_audio | A2 |
+| Voice notes | record, just_audio | just_audio added (MB9b, playing); record with A2 |
 | Voice to text | speech_to_text | A2 |
 | Home-screen voice widget | home_widget (+ Kotlin Jetpack Glance part) | A2 |
-| Files and photos | file_picker, image_picker, open_filex | A1/A2 |
+| Files and photos | file_picker, image_picker, open_filex | A1 (added, MB10b/MB11) |
 | Crashes and usage | firebase_crashlytics, posthog_flutter | A1 |
 | App updates | in_app_update | A2 (added early, MB7) |

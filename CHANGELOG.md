@@ -3,6 +3,38 @@
 Shared packages (`packages/*`) are released together as tag `core-vX.Y.Z`.
 The member app has its own version in `app/pubspec.yaml`.
 
+## Unreleased (next tag core-v0.4.0) · 2026-12-23 (A1 slot 4: MB9b, MB10b, MB11, L84)
+
+- `zinwe_api` MB11 (BE-05, v18 §3.6, C43, C46): `ChatFile` v1.8 fields (`store`, `drive`, `opens`, `duration_s`);
+  `registerFile` with a `FileTarget` (group, direct, admin, task, new task) and the `upload` session; `drive/session`,
+  `drive/done`, `drive/failed` (F8); file search (F9); link previews (C43); `file_ref` on a chat line and on task
+  attach; `attachment_refs` on task create. `decideStore` (DR7 first, then rules, `ask` → Drive, `pc` refused),
+  `ResumableUpload` (256 KiB chunks, `bytes */size` probe, 308 `Range`, only `https://www.googleapis.com/upload/`),
+  `FileDownloader` (ticket URL checks, `online` from `status_url`).
+- `zinwe_core` MB11: `DriveUploads`, the phone's upload queue: kept in the key store across restarts, resumed on
+  sign-in and when the network comes back, at most 5 sessions per file (then 409 `too_many_tries` is final), a
+  dead session URL asks for a new one, `done` checks `drive_file_id`, swept after 24 h, cleared with the opened
+  files at sign-out; the line or task attach is sent once Drive has the file. The outbox sends `file_id` /
+  `file_ref` with a line and shows the file on the pending line. The session URL is never logged.
+- `zinwe_core` L84: (3) the sign-out clean-up drops the leftover token after 7 days; (5) the clean-up marker write in
+  `_endLocally` gives up after 3 s, so a stuck key store never holds sign-out.
+- `zinwe_ui`: smart chip, code card, link card, file card (bar, reason, Try again, Cancel, Remove), voice-note bar,
+  Secret card bubble, attach grid, checklist row, lane tabs, Day board tile; chat bubble `content` / `attachment`
+  slots.
+- `zinwe_features` MB9b: `classify` (port of web `chat/classify.ts`, L44) and `SmartLine` (links, phone / e-mail /
+  sign-in code / address chips with Call, Email, Open map, Copy; code blocks); link previews only for public
+  `http(s)` hosts on ports 80/443/8080/8443 with no secret-like parameters; the Secret card bubble (title only,
+  opens in Notes); `VoiceNotePlayer` (1x / 1.5x / 2x, "0:12 / 0:31", "{first}’s PC is off" with a 30 s recheck).
+- `zinwe_features` MB10b: TaskOpen "Checklist · N of M done" with who ticked when, "Your turn" for in-order tasks
+  (`me.can_tick`), Attachments (Open through the ticket, Remove for your own, Add from the phone or Google Drive);
+  AddTask "Add from Google Drive"; `DayBoardScreen` (Today / Next / Done from `view=day`, hold a tile and tap a lane,
+  Move actions for screen readers, Done marks done, out of Done undoes, the due date never changes, L37).
+- `zinwe_features` MB11: `FilesRepo` (checks `allowed`, size and `decideStore` before anything leaves), the attach
+  sheet (Camera, Gallery, Files only with `files_send = drive`; DR7 refusals say why), `/drive` search in the
+  composer and in the sheet, upload bubbles with Cancel / Try again.
+- App: `files_send` and the company name from `GET /api/member/me/`; chat links and chips open outside the app;
+  `/tasks/day`; open_filex's storage and media permissions removed from the manifest.
+
 ## Unreleased (next tag core-v0.3.0) · 2026-12-22 (A1 slot 3: MB6, MB9a, MB10a, L78)
 
 - `zinwe_core` MB6, push (specs/v20.md §3, core §5): `PushMessaging` with `FirebasePushMessaging` (no Firebase

@@ -17,9 +17,11 @@ zinwe-member/
 │  ├─ zinwe_api/             pure Dart: dio client, interceptors, typed errors, models, endpoints
 │  ├─ zinwe_core/            environment/flavours, secure token store, session, sign-in, notice + version gates,
 │  │                         live client (lib/src/live, fake server in lib/testing.dart), router (go_router),
-│  │                         encrypted offline store + sync engine + outbox (lib/src/store)
+│  │                         encrypted offline store + sync engine + outbox (lib/src/store),
+│  │                         Drive uploads through the server route (lib/src/files)
 │  ├─ zinwe_ui/              design tokens, theme, base widgets
-│  └─ zinwe_features/        shared feature screens: chat (MB9a) and tasks (MB10a) over the store
+│  └─ zinwe_features/        shared feature screens: chat (MB9a/b), tasks and the Day board (MB10a/b), files
+│                            on the phone (MB11) over the store
 └─ tools/
    ├─ check.ps1              format + analyze + test everything (-Build for APKs)
    └─ copy-firebase.ps1      copy google-services.json from the vault into the flavours
@@ -163,11 +165,18 @@ says which key signed a release.
 - Links from the server open only when safe: `store_url` must be an `https` Google Play link and `notice_url` a path
   or an `https` page on the website; otherwise the app's own default opens.
 - Android permissions are asked only when a feature needs them, with a one-line reason (none in A0).
+- Files (MB11): the phone never holds a Google token. A photo or file goes to the company's Google Drive through
+  the server's one-upload resumable session URL (BE-05, `https://www.googleapis.com/upload/` only); files open from
+  a 15-minute ticket into the app's cache (cleared at sign-out) and another app shows them (open_filex). Pickers are
+  the system ones, so the app has no storage or media permission (open_filex's are removed in the manifest). A
+  direct chat, a private personal task and a new personal task take no phone files (DR7); `/drive` and the Google
+  Drive tile attach files already in Drive by `file_ref`.
 
 ## Status
 
 A1 in progress. Built from the OK'd member boards (Gate P, L58): sign-in (email, code, choose team), member
 notice, Update Zinwe, Profile (partial: who, signed-in phones, notice, sign out). The live client runs while
 signed in; push registers this phone and a tapped notification opens its screen; chats and tasks (shared screens
-from zinwe_features) are reachable from the placeholder Home. Today, the bottom bar and Work come with A2. See
+from zinwe_features) are reachable from the placeholder Home, with smart chips, voice notes, files on Google Drive,
+the checklist, attachments and the Day board (`/tasks/day`). Today, the bottom bar and Work come with A2. See
 `CHANGELOG.md`.
