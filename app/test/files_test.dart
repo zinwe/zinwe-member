@@ -1,6 +1,6 @@
 // MB11 / MB10b in the member app: `files_send` and the company name come
-// from GET /api/member/me/ into the shared file pieces, and the Day board
-// has its own route.
+// from GET /api/member/me/ into the shared file pieces; no Day board (no App
+// board in Gate P); the upload queue lives from the app's start.
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_app/src/router.dart';
 import 'package:zinwe_app/src/routes.dart';
+import 'package:zinwe_core/zinwe_core.dart';
 import 'package:zinwe_features/zinwe_features.dart';
 
 import 'support.dart';
@@ -58,16 +59,27 @@ void main() {
     await _settleDrift(tester);
   });
 
-  testWidgets('/tasks/day opens the Day board, not a task', (tester) async {
+  testWidgets('no Day board in the member app (Gate P: no App board for '
+      'it); /tasks/day is not a route, and Tasks has no Day board button', (
+    tester,
+  ) async {
     final rig = Rig(token: 'zm_1');
     rig.adapter.on('GET', _me, 200, meJson());
     await rig.pump(tester);
-    unawaited(
-      _container(tester).read(appRouterProvider).push(AppRoutes.dayBoard),
-    );
+    unawaited(_container(tester).read(appRouterProvider).push(AppRoutes.tasks));
     await tester.pumpAndSettle();
-    expect(find.byType(DayBoardScreen), findsOneWidget);
-    expect(find.byType(TaskOpenScreen), findsNothing);
+    expect(find.byType(TasksScreen), findsOneWidget);
+    expect(find.byKey(const ValueKey('tasks-day-board')), findsNothing);
+    expect(find.byType(DayBoardScreen), findsNothing);
+    await _settleDrift(tester);
+  });
+
+  testWidgets('the app root keeps the upload queue alive from the start, so '
+      'waiting uploads resume when the app opens', (tester) async {
+    final rig = Rig(token: 'zm_1');
+    rig.adapter.on('GET', _me, 200, meJson());
+    await rig.pump(tester);
+    expect(find.byType(UploadsLifecycle), findsOneWidget);
     await _settleDrift(tester);
   });
 }

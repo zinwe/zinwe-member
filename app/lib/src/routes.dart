@@ -12,9 +12,6 @@ abstract final class AppRoutes {
   /// MB10a: the task list and one task.
   static const String tasks = '/tasks';
   static String task(int id) => '/tasks/$id';
-
-  /// MB10b: the Day board (Today / Next / Done).
-  static const String dayBoard = '/tasks/day';
 }
 
 /// Where a tapped notification opens (specs/v20.md §3.2). Screens that are

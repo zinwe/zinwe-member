@@ -66,7 +66,7 @@ Gradle plugin: `com.google.gms.google-services` 4.6.0 (applied only when a `goog
 |---|---|---|---|
 | file_picker | 13.6.3 | zinwe_features | MB11: the system file picker for "Files" on the attach sheet (no storage permission) |
 | image_picker | 1.2.4 | zinwe_features | MB11: the camera intent and the system photo picker (`pickMultipleMedia`, up to 10) |
-| just_audio | 0.10.6 | zinwe_features | MB9b: voice notes at 1x / 1.5x / 2x (C46) |
+| just_audio | 0.10.6 | zinwe_features | MB9b: voice notes at 1× / 1.5× / 2× (C46) |
 | open_filex | 5.0.0 | zinwe_features | MB10b: opens a fetched file in another app through its FileProvider |
 | path_provider | 2.1.7 | zinwe_features | same pin as zinwe_core; the cache folder for uploads waiting and opened files |
 

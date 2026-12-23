@@ -48,19 +48,8 @@ class TasksPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) => TasksScreen(
     ownerName: _owner(ref),
     onOpen: (id) => context.push(AppRoutes.task(id)),
-    onDayBoard: () => context.push(AppRoutes.dayBoard),
-  );
-}
-
-/// MB10b Day board.
-class DayBoardPage extends ConsumerWidget {
-  const DayBoardPage({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) => DayBoardScreen(
-    ownerName: _owner(ref),
-    onOpen: (id) => context.push(AppRoutes.task(id)),
-    onBack: () => context.canPop() ? context.pop() : context.go('/'),
+    // No Day board in the member app: the App canvas has no board for it
+    // (Gate P, SWARM §6); the screen in zinwe_features is for MB27.
   );
 }
 

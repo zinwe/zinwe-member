@@ -5,6 +5,32 @@ The member app has its own version in `app/pubspec.yaml`.
 
 ## Unreleased (next tag core-v0.4.0) · 2026-12-23 (A1 slot 4: MB9b, MB10b, MB11, L84)
 
+Review a1d fixes (22 findings, `_v2/reports/wave16-mob-core-a1d.md`):
+
+- `zinwe_core` MB11 uploads: a Cancel stops the PUT on the wire (`UploadAbort`, Dio cancel token) and a cancelled
+  job is never said done, delivered or stored again; a waiting job is tried again on its own (2, 4 … 60 s while
+  signed in), when the app comes to the foreground and when it opens (`UploadsLifecycle` at the app root); a task
+  attach refused for good (400 / 403 / 404 / 410 / 413 / 422) stops with the server's words, Remove and Try again
+  (no new upload); one read of the stored jobs for every caller; a file already in Drive goes straight on
+  (`drive.state`); `UploadJob.toString` carries no file name. `shownFileJson`: one FileJSON for a waiting line
+  (shared, on Drive), so an uploaded photo no longer draws "isn't shared any more".
+- `zinwe_core` L84 follow-up: the token clear and the upload-jobs delete in `_endLocally` get the same 3 s cap; the
+  upload jobs, cached copies, opened files and picker copies are wiped at sign-out even when no chat or task
+  screen made the queue. The outbox keeps a Drive ref's name and size on the phone (never sent) and a lost answer
+  matches only a line holding that file.
+- `zinwe_api`: `UploadAbort` / `UploadAborted`; `rule_pc` with no size reads "{Kind} are sent from a PC." as the
+  server does; `taskFileKinds` = image, document, file (`task_service.FILE_KINDS`) with `taskTakesFile`;
+  `HttpStatusError.retryAfter` from the header.
+- `zinwe_features`: F1 rules read again after 5 min, a `drive.changed`, a live re-sync or a sign-in; a task refuses a
+  video, a sound file or a risky name before any copy; the picker's copy in the cache goes once queued and the
+  pickers' caches at sign-out; the server's words win for `files_need_pc`; a stopped file never opens from an old
+  copy; link cards honour Retry-After; Google Drive (sheet, `/drive`, AddTask) follows `files_send`; a chat whose
+  kind is not known yet counts as direct; a `/drive` file keeps the reply in progress; a waiting upload with a
+  problem shows Try again; `filesRepoProvider` gives Zinwe Business `NoFilesRepo` (no owner token on
+  `/api/member/`); words: "Attachments · optional", "1×", "Couldn't save that checklist item.", Day tile
+  "Checklist · N of M done"; the speed pill has a 48 dp tap area.
+- App: no Day board route or Tasks button (no App board in the Gate P log, SWARM §6); `UploadsLifecycle` at the root.
+
 - `zinwe_api` MB11 (BE-05, v18 §3.6, C43, C46): `ChatFile` v1.8 fields (`store`, `drive`, `opens`, `duration_s`);
   `registerFile` with a `FileTarget` (group, direct, admin, task, new task) and the `upload` session; `drive/session`,
   `drive/done`, `drive/failed` (F8); file search (F9); link previews (C43); `file_ref` on a chat line and on task

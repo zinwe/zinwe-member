@@ -41,7 +41,6 @@ final appRouterProvider = Provider<GoRouter>(
             path: AppRoutes.tasks.substring(1),
             builder: (_, _) => const TasksPage(),
             routes: [
-              GoRoute(path: 'day', builder: (_, _) => const DayBoardPage()),
               GoRoute(
                 path: ':id',
                 builder: (_, state) => TaskOpenPage(

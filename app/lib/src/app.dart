@@ -29,15 +29,18 @@ class _ZinweAppState extends ConsumerState<ZinweApp> {
     final environment = ref.watch(appEnvironmentProvider);
     final router = ref.watch(appRouterProvider);
     return LiveLifecycle(
-      // MB6: push on this phone; a tapped notification opens its screen
-      // (§3.2) once the gates let the person in.
-      child: PushHost(
-        onOpen: (target) => router.go(pushLocation(target)),
-        child: MaterialApp.router(
-          title: environment.displayName,
-          theme: ZinweTheme.light(),
-          debugShowCheckedModeBanner: false,
-          routerConfig: router,
+      // MB11: waiting uploads resume when the app opens and comes back.
+      child: UploadsLifecycle(
+        // MB6: push on this phone; a tapped notification opens its screen
+        // (§3.2) once the gates let the person in.
+        child: PushHost(
+          onOpen: (target) => router.go(pushLocation(target)),
+          child: MaterialApp.router(
+            title: environment.displayName,
+            theme: ZinweTheme.light(),
+            debugShowCheckedModeBanner: false,
+            routerConfig: router,
+          ),
         ),
       ),
     );

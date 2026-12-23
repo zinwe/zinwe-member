@@ -20,7 +20,7 @@ zinwe-member/
 │  │                         encrypted offline store + sync engine + outbox (lib/src/store),
 │  │                         Drive uploads through the server route (lib/src/files)
 │  ├─ zinwe_ui/              design tokens, theme, base widgets
-│  └─ zinwe_features/        shared feature screens: chat (MB9a/b), tasks and the Day board (MB10a/b), files
+│  └─ zinwe_features/        shared feature screens: chat (MB9a/b), tasks and the Day board (MB10a/b, MB27), files
 │                            on the phone (MB11) over the store
 └─ tools/
    ├─ check.ps1              format + analyze + test everything (-Build for APKs)
@@ -178,5 +178,6 @@ A1 in progress. Built from the OK'd member boards (Gate P, L58): sign-in (email,
 notice, Update Zinwe, Profile (partial: who, signed-in phones, notice, sign out). The live client runs while
 signed in; push registers this phone and a tapped notification opens its screen; chats and tasks (shared screens
 from zinwe_features) are reachable from the placeholder Home, with smart chips, voice notes, files on Google Drive,
-the checklist, attachments and the Day board (`/tasks/day`). Today, the bottom bar and Work come with A2. See
+the checklist and attachments. The Day board screen is in zinwe_features for Zinwe Business (MB27); the member
+app has no Day board until a member board is in the Gate P log. Today, the bottom bar and Work come with A2. See
 `CHANGELOG.md`.
