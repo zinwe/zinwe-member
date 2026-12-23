@@ -116,38 +116,60 @@ final class PendingCleanup {
 /// restarts, so it is tried again on each start and resume while signed out
 /// (a1c #14). Without it a phone that signed out offline keeps getting the
 /// old account's pushes.
+///
+/// The kept token is a credential: it is dropped after [tokenKeep] even if
+/// the server part never went through (L84 (3)). A session that old is
+/// past any use to the clean-up, and a phone should not hold it for ever.
 final class PushCleanup {
-  const PushCleanup(this.store, this.app);
+  const PushCleanup(this.store, this.app, {this.now});
 
   final KeyValueStore store;
   final AppKind app;
 
+  /// The clock (tests); the phone's clock when null.
+  final DateTime Function()? now;
+
+  /// How long a sign-out's old token may wait for its server clean-up.
+  static const tokenKeep = Duration(days: 7);
+
   String get _marker => 'zinwe.${app.apiName}.push_cleanup';
   String get _token => 'zinwe.${app.apiName}.cleanup_token';
+
+  int get _nowMs => (now?.call() ?? DateTime.now()).millisecondsSinceEpoch;
 
   /// A sign-out happened: the FCM token is always to be deleted; with
   /// [token], the server part failed and is to be sent again with it.
   Future<void> mark({String? token}) async {
-    final held = await pending();
-    final server = token != null || (held?.server ?? false);
+    final held = await _read();
+    final server = token != null || held.server;
     if (token != null) await store.write(_token, token);
-    await store.write(_marker, jsonEncode({'server': server, 'fcm': true}));
+    // The first time a token was kept counts: a second failed sign-out
+    // does not make an old token young again.
+    final at = server ? (held.tokenAt ?? _nowMs) : null;
+    await _write(server: server, fcm: true, tokenAt: at);
   }
 
   Future<PendingCleanup?> pending() async {
-    final raw = await store.read(_marker);
-    if (raw == null || raw.isEmpty) return null;
-    Object? v;
-    try {
-      v = jsonDecode(raw);
-    } on FormatException {
-      v = null;
-    }
-    final map = v is Map ? v : const <String, Object?>{};
+    final held = await _read();
+    if (!held.found) return null;
     final token = await store.read(_token);
-    final server = map['server'] == true && token != null && token.isNotEmpty;
-    final fcm = map['fcm'] != false;
-    if (!server && !fcm) return null;
+    var server = held.server && token != null && token.isNotEmpty;
+    if (server) {
+      final at = held.tokenAt;
+      if (at == null) {
+        // Kept before the age was recorded: its 7 days start now.
+        await _write(server: true, fcm: held.fcm, tokenAt: _nowMs);
+      } else if (_nowMs - at >= tokenKeep.inMilliseconds) {
+        await store.delete(_token);
+        await _write(server: false, fcm: held.fcm, tokenAt: null);
+        server = false;
+      }
+    }
+    final fcm = held.fcm;
+    if (!server && !fcm) {
+      if (held.server) await store.delete(_marker);
+      return null;
+    }
     return PendingCleanup(
       server: server,
       fcm: fcm,
@@ -163,10 +185,57 @@ final class PushCleanup {
       await store.delete(_marker);
       return;
     }
-    await store.write(_marker, jsonEncode({'server': server, 'fcm': fcm}));
+    final held = await _read();
+    await _write(
+      server: server,
+      fcm: fcm,
+      tokenAt: server ? (held.tokenAt ?? _nowMs) : null,
+    );
   }
 
   Future<void> clear() => save(server: false, fcm: false);
+
+  Future<void> _write({
+    required bool server,
+    required bool fcm,
+    required int? tokenAt,
+  }) => store.write(
+    _marker,
+    jsonEncode({'server': server, 'fcm': fcm, 'token_at': ?tokenAt}),
+  );
+
+  Future<_Marker> _read() async {
+    final raw = await store.read(_marker);
+    if (raw == null || raw.isEmpty) return const _Marker.none();
+    Object? v;
+    try {
+      v = jsonDecode(raw);
+    } on FormatException {
+      v = null;
+    }
+    final map = v is Map ? v : const <String, Object?>{};
+    final at = map['token_at'];
+    return _Marker(
+      server: map['server'] == true,
+      fcm: map['fcm'] != false,
+      tokenAt: at is int ? at : null,
+    );
+  }
+}
+
+final class _Marker {
+  const _Marker({required this.server, required this.fcm, this.tokenAt})
+    : found = true;
+  const _Marker.none()
+    : server = false,
+      fcm = false,
+      tokenAt = null,
+      found = false;
+
+  final bool found;
+  final bool server;
+  final bool fcm;
+  final int? tokenAt;
 }
 
 /// Sends a pending sign-out's server part with the old session's token, on

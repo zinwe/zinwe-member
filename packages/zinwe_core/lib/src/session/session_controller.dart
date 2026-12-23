@@ -15,6 +15,9 @@ final sessionControllerProvider =
       SessionController.new,
     );
 
+/// How long sign-out waits for the push clean-up marker to be written.
+const cleanupMarkTimeout = Duration(seconds: 3);
+
 class SessionController extends AsyncNotifier<SessionState> {
   bool _signingOut = false;
 
@@ -110,12 +113,15 @@ class SessionController extends AsyncNotifier<SessionState> {
     try {
       // Push forgets this phone's FCM token (and, with [serverLeftOver],
       // sends the sign-out again) even if the app dies right after this.
+      // A Keystore that hangs must not hold the sign-out: 3 s, then the
+      // phone signs out without the marker (L84 (5)).
       await PushCleanup(
         ref.read(keyValueStoreProvider),
         ref.read(appEnvironmentProvider).kind,
-      ).mark(token: serverLeftOver);
+      ).mark(token: serverLeftOver).timeout(cleanupMarkTimeout);
     } on Object {
-      // Storage blocked: push still forgets the token in this run.
+      // Storage blocked or too slow: push still forgets the token in this
+      // run.
     }
     try {
       await ref.read(tokenStoreProvider).clear();
