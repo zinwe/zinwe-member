@@ -301,6 +301,23 @@ final class Outbox {
     _kick();
   }
 
+  /// Takes back an op that has not gone out yet (an Undo on a queued Done,
+  /// a1c #10). True when it was removed; false once it may be on its way
+  /// (`unsure`), already sent, or failed: the server copy then decides.
+  Future<bool> cancelUnsent(String opId) async {
+    final gone =
+        await (store.db.delete(store.db.outbox)..where(
+              (t) =>
+                  t.opId.equals(opId) &
+                  t.state.equals(OutboxState.ready) &
+                  // A dropped POST may have landed: not ours to take back.
+                  (t.lastError.isNull() |
+                      t.lastError.like('$droppedMark@%').not()),
+            ))
+            .go();
+    return gone > 0;
+  }
+
   /// Drops an op (and its bubble).
   Future<void> discard(String opId) async {
     final row = await _op(opId);
@@ -449,13 +466,15 @@ final class Outbox {
       return _Outcome.kept;
     }
     // Written before the request: a kill while it is out reads first.
-    await _update(
+    final held = await _update(
       row.opId,
       OutboxCompanion(
         state: const Value(OutboxState.unsure),
         attempts: Value(attempts),
       ),
     );
+    // Cancelled (an Undo while it was still queued): never sent (a1c #10).
+    if (held == 0) return _Outcome.done;
     final payload = _payload(row);
     if (wasUnsure) {
       // Read before retrying (§6.4). Any failure of the read keeps the op
@@ -1046,7 +1065,7 @@ final class Outbox {
     store.db.outbox,
   )..where((t) => t.opId.equals(opId))).getSingleOrNull();
 
-  Future<void> _update(String opId, OutboxCompanion values) => (store.db.update(
+  Future<int> _update(String opId, OutboxCompanion values) => (store.db.update(
     store.db.outbox,
   )..where((t) => t.opId.equals(opId))).write(values);
 

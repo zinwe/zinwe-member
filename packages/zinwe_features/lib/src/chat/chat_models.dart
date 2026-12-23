@@ -13,6 +13,8 @@ final class ChatSummary {
     this.muted = false,
     this.pinned = false,
     this.lastText = '',
+    this.lastMine = false,
+    this.lastSeen = false,
     this.lastAt,
   });
 
@@ -25,6 +27,13 @@ final class ChatSummary {
   final bool muted;
   final bool pinned;
   final String lastText;
+
+  /// The last line is mine: the row shows "You:" and its tick (board
+  /// ChatList-all).
+  final bool lastMine;
+
+  /// My last line was seen by someone else (double tick, L43).
+  final bool lastSeen;
   final DateTime? lastAt;
 }
 

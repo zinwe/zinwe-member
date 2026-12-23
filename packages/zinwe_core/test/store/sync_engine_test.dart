@@ -608,4 +608,79 @@ void main() {
       expect(walks(adapter), 2, reason: '61 s after the first');
     });
   });
+
+  group('opening a thread walks every newer page (a1c #4)', () {
+    List<Map<String, Object?>> range(int from, int to) => [
+      for (var i = from; i <= to; i++) lineJson(i),
+    ];
+
+    test('a group with 450 new lines: three after pages, no hole', () async {
+      await store.putChatLine('g7', lineJson(100));
+      final adapter = FnAdapter((o) {
+        if (o.path != '/api/member/chat/7/messages/') return (404, null);
+        final after = int.parse('${o.queryParameters['after']}');
+        expect(o.queryParameters['limit'], 200);
+        final last = after + 200 > 550 ? 550 : after + 200;
+        return (200, range(after + 1, last));
+      });
+      final engine = engineOver(adapter);
+      await engine.openThreadSync('g7');
+      expect(
+        [for (final r in adapter.requests) r.queryParameters['after']],
+        [100, 300, 500],
+      );
+      final held = await store.lines('g7', limit: 1000);
+      expect(held, hasLength(451));
+      expect(held.first.id, 550);
+    });
+
+    test('a gap past the cap: the held lines go and the newest page is '
+        'loaded, so loadOlder fills down from there', () async {
+      await store.putChatLine('g7', lineJson(1));
+      final adapter = FnAdapter((o) {
+        final q = o.queryParameters;
+        if (q['after'] != null) {
+          final after = int.parse('${q['after']}');
+          return (200, range(after + 1, after + 200));
+        }
+        return (200, range(9951, 10000));
+      });
+      final engine = engineOver(adapter);
+      await engine.openThreadSync('g7');
+      expect(adapter.requests, hasLength(catchUpPages + 1));
+      final held = await store.lines('g7', limit: 1000);
+      expect(held.map((r) => r.id), [for (var i = 10000; i >= 9951; i--) i]);
+    });
+
+    test(
+      'admin chat: walks before pages down to the highest id held',
+      () async {
+        await store.putAdminLine('admin', {
+          'id': 10,
+          'sender': 'owner',
+          'body': 'old',
+          'created_at': '2026-12-20T10:00:00Z',
+        });
+        Map<String, Object?> msg(int id) => {
+          'id': id,
+          'sender': 'owner',
+          'body': 'm$id',
+          'created_at': '2026-12-21T10:00:00Z',
+        };
+        final adapter = FnAdapter((o) {
+          final before = o.queryParameters['before'];
+          final top = before == null ? 120 : int.parse('$before') - 1;
+          return (200, [for (var i = top; i > top - 50 && i > 0; i--) msg(i)]);
+        });
+        final engine = engineOver(adapter);
+        await engine.openThreadSync('admin');
+        expect(
+          [for (final r in adapter.requests) r.queryParameters['before']],
+          [null, 71, 21],
+        );
+        final held = await store.lines('admin', limit: 1000);
+        expect(held.map((r) => r.id), [for (var i = 120; i >= 10; i--) i]);
+      },
+    );
+  });
 }

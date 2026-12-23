@@ -46,6 +46,9 @@ final class NewTask {
 /// How an Undo ended (D1, tasks §5 409 codes).
 enum UndoOutcome { undone, locked, conflict, failed }
 
+/// The member actions [TasksRepo.act] queues (tasks §5).
+const Set<String> memberActions = {'seen', 'help', 'cantdo'};
+
 /// What the task screens read and do. The app gets [StoreTasksRepo]; tests
 /// give a fake.
 abstract interface class TasksRepo {
@@ -60,9 +63,18 @@ abstract interface class TasksRepo {
   /// The server's clock (undo countdowns count from `my_undo.until`).
   DateTime serverNow();
 
-  /// Queued: done for a member's own part.
-  Future<void> markDone(Task task);
+  /// Queued: done for a member's own part. Gives the outbox op id, so an
+  /// Undo while it is still queued can take it back ([cancelQueued]).
+  Future<String> markDone(Task task);
   Future<void> tick(Task task, TaskStep step, {required bool done});
+
+  /// Takes back a queued op that has not gone out yet (a1c #10). False
+  /// once it may be on its way: the server copy then carries `my_undo`.
+  Future<bool> cancelQueued(String opId);
+
+  /// Queued member actions on an assigned task (tasks §5): `seen` when it
+  /// is opened, `help` / `cantdo` with a [note].
+  Future<void> act(Task task, String action, {String note = ''});
 
   /// Never queued (it needs the 5-minute window).
   Future<UndoOutcome> undo(Task task);
@@ -175,8 +187,24 @@ final class StoreTasksRepo implements TasksRepo {
   }
 
   @override
-  Future<void> markDone(Task task) =>
+  Future<String> markDone(Task task) =>
       outbox.taskAction(task.id, 'done', heldRev: task.rev);
+
+  @override
+  Future<bool> cancelQueued(String opId) => outbox.cancelUnsent(opId);
+
+  @override
+  Future<void> act(Task task, String action, {String note = ''}) {
+    if (!memberActions.contains(action)) {
+      throw ArgumentError.value(action, 'action');
+    }
+    return outbox.taskAction(
+      task.id,
+      action,
+      extra: {if (note.trim().isNotEmpty) 'note': note.trim()},
+      heldRev: task.rev,
+    );
+  }
 
   @override
   Future<void> tick(Task task, TaskStep step, {required bool done}) =>

@@ -247,6 +247,34 @@ void main() {
     },
   );
 
+  test('a1c #10: an Undo on a Done still queued takes it back; nothing '
+      'goes out', () async {
+    final adapter = GateAdapter((o) async => offline(o));
+    final outbox = outboxOver(adapter);
+    final op = await outbox.taskAction(5, 'done', heldRev: 3);
+    expect(await outbox.cancelUnsent(op), isTrue);
+    expect(await outbox.ops(), isEmpty);
+    await outbox.run();
+    expect(adapter.requests, isEmpty);
+    // Offline once (refused before it left): still ours to take back.
+    final again = await outbox.taskAction(5, 'done', heldRev: 3);
+    await outbox.run();
+    expect((await outbox.ops()).single.state, OutboxState.ready);
+    expect(await outbox.cancelUnsent(again), isTrue);
+    expect(await outbox.ops(), isEmpty);
+  });
+
+  test('a1c #10: an op that may be on its way is not taken back', () async {
+    final adapter = GateAdapter((o) async => (503, {'code': 'down'}));
+    final outbox = outboxOver(adapter);
+    final op = await outbox.taskAction(5, 'done', heldRev: 3);
+    await outbox.run();
+    expect((await outbox.ops()).single.state, OutboxState.unsure);
+    expect(await outbox.cancelUnsent(op), isFalse);
+    expect(await outbox.ops(), hasLength(1));
+    expect(await outbox.cancelUnsent('no-such-op'), isFalse);
+  });
+
   test('a refused task action goes with the server sentence; a refused '
       'line stays as "Tap to retry"', () async {
     final adapter = GateAdapter(

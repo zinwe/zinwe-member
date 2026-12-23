@@ -9,6 +9,12 @@ import 'package:zinwe_ui/zinwe_ui.dart';
 
 import 'chat_models.dart';
 
+/// Chat keys the screens know by name.
+abstract final class ChatRepoKeys {
+  /// The member's chat with the owner.
+  static const String admin = 'admin';
+}
+
 /// What a chat allows on its lines (member-api C5–C7, A2): team chats take
 /// replies and let a member edit (15 minutes) or delete an own line; the
 /// admin chat has none of these.
@@ -40,6 +46,9 @@ abstract interface class ChatRepo {
   /// Names typing in [key] now.
   Stream<List<String>> watchTyping(String key);
 
+  /// For the chat list: chat key → the names typing there now.
+  Stream<Map<String, List<String>>> watchTypingAll();
+
   /// What [key] allows on its lines.
   ChatAbilities abilities(String key);
 
@@ -49,8 +58,14 @@ abstract interface class ChatRepo {
   /// The thread left the screen.
   void closed(String key);
 
-  /// An older page; the number of lines it brought (0 = the start).
+  /// An older page; the number of lines it brought (0 = the start). Throws
+  /// when the page could not be read (offline), so the screen can try again
+  /// later instead of deciding it reached the start (a1c #8).
   Future<int> loadOlder(String key);
+
+  /// The server's clock now (the 15-minute edit window counts on it, not on
+  /// the phone's, a1c #22).
+  Future<DateTime> serverNow();
 
   /// Queued in the outbox: shows at once with a clock.
   Future<void> send(String key, String body, {int? replyTo});
@@ -59,6 +74,9 @@ abstract interface class ChatRepo {
   Future<void> retry(String clientRef);
   Future<void> edit(String key, int lineId, String body);
   Future<void> delete(String key, int lineId);
+
+  /// Marks [key] read on the server and, once it answers, here: the unread
+  /// count goes to 0 with the live channel off too (a1c #5, #20).
   Future<void> markRead(String key);
   Future<void> setMuted(String key, {required bool muted});
   Future<void> setPinned(String key, {required bool pinned});
@@ -165,19 +183,40 @@ final class StoreChatRepo implements ChatRepo {
       return await e.loadOlder(key);
     } on Object catch (err) {
       debugPrint('zinwe chat: ${describeStoreError(err)}');
-      return 0;
+      rethrow;
     }
   }
 
   @override
-  Stream<List<ChatSummary>> watchChats() =>
-      store.watchConversations().map((rows) => [for (final r in rows) _row(r)]);
+  Future<DateTime> serverNow() async => DateTime.fromMicrosecondsSinceEpoch(
+    await _serverNowMicros(),
+    isUtc: true,
+  );
 
-  ChatSummary _row(ConversationRow r) {
+  /// [newest] is the newest line held for the chat, if any: when it is the
+  /// list's last line, it says whether that line is mine and was seen
+  /// (ConversationJSON `last` names the writer by first name only).
+  ChatSummary _row(ConversationRow r, int? self, LineRow? newest) {
     final last = _json(r.lastJson ?? '{}');
     final lastAt = LocalStore.lastLineAt(r);
     final by = '${last['by'] ?? ''}';
     final text = '${last['text'] ?? last['body'] ?? ''}';
+    var mine = false;
+    var seen = false;
+    if (newest != null &&
+        !newest.deleted &&
+        self != null &&
+        newest.at >= lastAt) {
+      final line = _json(newest.json);
+      final writer = line['by'];
+      final id = writer is Map ? writer['member_id'] : null;
+      mine = id is num && id.toInt() == self;
+      final seenBy = line['seen_by'];
+      seen =
+          mine &&
+          seenBy is List &&
+          seenBy.any((s) => s is Map && s['member_id'] != self);
+    }
     return ChatSummary(
       key: r.key,
       title: r.title.isNotEmpty
@@ -188,8 +227,23 @@ final class StoreChatRepo implements ChatRepo {
       unread: r.unread,
       muted: r.muted,
       pinned: r.pinned,
-      lastText: by.isNotEmpty && r.kind == 'group' ? '$by: $text' : text,
+      lastText: !mine && by.isNotEmpty && r.kind == 'group'
+          ? '$by: $text'
+          : text,
+      lastMine: mine,
+      lastSeen: seen,
       lastAt: lastAt > 0 ? _micros(lastAt) : null,
+    );
+  }
+
+  @override
+  Stream<List<ChatSummary>> watchChats() async* {
+    final self = await _self();
+    yield* store.watchConversations().asyncMap(
+      (rows) async => [
+        for (final r in rows)
+          _row(r, self, (await store.lines(r.key, limit: 1)).firstOrNull),
+      ],
     );
   }
 
@@ -240,7 +294,9 @@ final class StoreChatRepo implements ChatRepo {
   ChatLineView _line(String key, LineRow row, int? self) {
     final j = _json(row.json);
     if (key == admin) {
-      // An admin chat line (A1): `sender` owner / member.
+      // An admin chat line (A1): `sender` owner / member. Its `edited_at`
+      // only says which copy wins (a task card's title, a file's state):
+      // admin lines never show "Edited" (L10, a1c #7).
       final mine = j['sender'] == 'member';
       return ChatLineView(
         id: row.id,
@@ -251,11 +307,18 @@ final class StoreChatRepo implements ChatRepo {
         state: mine && j['read_by_owner'] == true
             ? ZinweLineState.seen
             : ZinweLineState.sent,
-        edited: row.editedAt != null,
         deleted: row.deleted,
       );
     }
-    final line = ChatLine.fromJson(j);
+    if (row.deleted) return _deletedLine(row, self);
+    final ChatLine line;
+    try {
+      line = ChatLine.fromJson(j);
+    } on Object {
+      // A row this build can't read stays a quiet gap in the thread, never
+      // an error that stops the whole thread (a1c #2).
+      return _deletedLine(row, self);
+    }
     final mine = self != null && line.by?.memberId == self;
     final seen = line.seenBy.where((s) => s.memberId != self).length;
     final reply = line.replyTo;
@@ -274,6 +337,22 @@ final class StoreChatRepo implements ChatRepo {
     );
   }
 
+  /// A deleted line is drawn from the row alone (id, time, who), never by
+  /// parsing its JSON (a1c #2).
+  ChatLineView _deletedLine(LineRow row, int? self) {
+    final by = _json(row.byJson ?? '{}');
+    final memberId = by['member_id'];
+    final mine = self != null && memberId is num && memberId.toInt() == self;
+    return ChatLineView(
+      id: row.id,
+      body: '',
+      at: _micros(row.at),
+      mine: mine,
+      sender: mine ? '' : '${by['name'] ?? ''}',
+      deleted: true,
+    );
+  }
+
   ChatLineView _pending(PendingLineRow row) => ChatLineView(
     clientRef: row.clientRef,
     body: row.body,
@@ -285,22 +364,37 @@ final class StoreChatRepo implements ChatRepo {
   );
 
   @override
-  Stream<List<String>> watchTyping(String key) {
-    late StreamController<List<String>> out;
-    final names = <String, Timer>{};
+  Stream<List<String>> watchTyping(String key) =>
+      watchTypingAll().map((all) => all[key] ?? const <String>[]);
+
+  /// Typing frames (core §3.9) by chat key: a group's room is its key; the
+  /// admin chat's room is `a<my id>`. Each name drops when its frame
+  /// expires.
+  @override
+  Stream<Map<String, List<String>>> watchTypingAll() {
+    late StreamController<Map<String, List<String>>> out;
+    final rooms = <String, Map<String, Timer>>{};
     void Function()? off;
-    String? room;
     void emit() {
-      if (!out.isClosed) out.add(names.keys.toList());
+      if (out.isClosed) return;
+      out.add({
+        for (final e in rooms.entries)
+          if (e.value.isNotEmpty) e.key: e.value.keys.toList(),
+      });
     }
 
-    out = StreamController<List<String>>(
+    out = StreamController<Map<String, List<String>>>(
       onListen: () async {
         final client = live;
         if (client == null) return emit();
-        room = key == admin ? 'a${await _self() ?? 0}' : key;
+        final adminRoom = 'a${await _self() ?? 0}';
         off = client.on((note) {
-          if (note is! TypingNote || note.room != room) return;
+          if (note is! TypingNote) return;
+          final key = note.room == adminRoom
+              ? admin
+              : (note.room.startsWith('g') ? note.room : null);
+          if (key == null) return;
+          final names = rooms.putIfAbsent(key, () => {});
           final name = note.by.name;
           names.remove(name)?.cancel();
           if (note.on) {
@@ -315,8 +409,10 @@ final class StoreChatRepo implements ChatRepo {
       },
       onCancel: () async {
         off?.call();
-        for (final t in names.values) {
-          t.cancel();
+        for (final names in rooms.values) {
+          for (final t in names.values) {
+            t.cancel();
+          }
         }
         await out.close();
       },
@@ -339,6 +435,8 @@ final class StoreChatRepo implements ChatRepo {
   Future<void> edit(String key, int lineId, String body) async {
     final id = _groupId(key);
     if (id == null) throw UnsupportedError('No edits in this chat');
+    // Online only (an edit is not queued): a failure is thrown so the
+    // screen puts the text back and stays in edit mode (a1c #22).
     final json = await api.editJson(id, lineId, body);
     // A REST copy holds max(at, edited_at): the edit wins over the old text.
     await store.putChatLine(key, json);
@@ -360,10 +458,14 @@ final class StoreChatRepo implements ChatRepo {
         await api.markRead(id);
       } else if (key == admin) {
         await api.markAdminRead();
+      } else {
+        return;
       }
     } on ApiError {
       // Read marks catch up with the next one.
+      return;
     }
+    await store.markConversationRead(key);
   }
 
   @override

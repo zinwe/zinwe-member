@@ -15,6 +15,7 @@ final class FakeChatRepo implements ChatRepo {
   }) : chats = StreamController<List<ChatSummary>>.broadcast(),
        thread = StreamController<List<ChatLineView>>.broadcast(),
        typers = StreamController<List<String>>.broadcast(),
+       typingAll = StreamController<Map<String, List<String>>>.broadcast(),
        _chats = chats ?? const [],
        _lines = lines ?? const [];
 
@@ -38,11 +39,34 @@ final class FakeChatRepo implements ChatRepo {
   @override
   void closed(String key) => life.add('closed $key');
 
+  /// Lines [loadOlder] says it added; with [olderError] it throws.
+  int olderCount = 0;
+  Exception? olderError;
+
+  /// What [serverNow] says.
+  DateTime now = DateTime.utc(2026, 12, 22, 10);
+
+  /// When set, [send] / [edit] / [setPinned] throw it.
+  Exception? sendError;
+  Exception? editError;
+  Exception? pinError;
+
   @override
   Future<int> loadOlder(String key) async {
     life.add('older $key');
-    return 0;
+    final e = olderError;
+    if (e != null) throw e;
+    return olderCount;
   }
+
+  @override
+  Future<DateTime> serverNow() async => now;
+
+  /// Typing per conversation key, for the list.
+  final StreamController<Map<String, List<String>>> typingAll;
+
+  @override
+  Stream<Map<String, List<String>>> watchTypingAll() => typingAll.stream;
 
   @override
   Stream<List<ChatSummary>> watchChats() async* {
@@ -60,15 +84,21 @@ final class FakeChatRepo implements ChatRepo {
   Stream<List<String>> watchTyping(String key) => typers.stream;
 
   @override
-  Future<void> send(String key, String body, {int? replyTo}) async =>
-      calls.add('send $key "$body" reply:$replyTo');
+  Future<void> send(String key, String body, {int? replyTo}) async {
+    calls.add('send $key "$body" reply:$replyTo');
+    final e = sendError;
+    if (e != null) throw e;
+  }
 
   @override
   Future<void> retry(String clientRef) async => calls.add('retry $clientRef');
 
   @override
-  Future<void> edit(String key, int lineId, String body) async =>
-      calls.add('edit $key $lineId "$body"');
+  Future<void> edit(String key, int lineId, String body) async {
+    calls.add('edit $key $lineId "$body"');
+    final e = editError;
+    if (e != null) throw e;
+  }
 
   @override
   Future<void> delete(String key, int lineId) async =>
@@ -82,8 +112,11 @@ final class FakeChatRepo implements ChatRepo {
       calls.add('mute $key $muted');
 
   @override
-  Future<void> setPinned(String key, {required bool pinned}) async =>
-      calls.add('pin $key $pinned');
+  Future<void> setPinned(String key, {required bool pinned}) async {
+    calls.add('pin $key $pinned');
+    final e = pinError;
+    if (e != null) throw e;
+  }
 
   @override
   void typing(String key, {required bool on}) =>
@@ -113,10 +146,24 @@ final class FakeTasksRepo implements TasksRepo {
     _updates.add(next);
   }
 
+  /// The held list at once, then every [push] (no gap between the two).
   @override
-  Stream<List<Task>> watchTasks() async* {
-    yield tasks;
-    yield* _updates.stream;
+  Stream<List<Task>> watchTasks() {
+    late final StreamController<List<Task>> out;
+    StreamSubscription<List<Task>>? sub;
+    out = StreamController<List<Task>>(
+      onListen: () {
+        sub = _updates.stream.listen(out.add);
+        out.add(tasks);
+      },
+      // Not returned: a broadcast cancel's future belongs to the root zone,
+      // which a widget test's fake clock never runs.
+      onCancel: () {
+        unawaited(sub?.cancel());
+        unawaited(out.close());
+      },
+    );
+    return out.stream;
   }
 
   @override
@@ -128,8 +175,29 @@ final class FakeTasksRepo implements TasksRepo {
   @override
   DateTime serverNow() => now;
 
+  /// Op ids still queued (an Undo takes them back).
+  final Set<String> queued = {};
+
+  /// False: every Done already left the phone.
+  bool keepQueued = true;
+
   @override
-  Future<void> markDone(Task task) async => calls.add('done ${task.id}');
+  Future<String> markDone(Task task) async {
+    calls.add('done ${task.id}');
+    final op = 'op-${calls.length}';
+    if (keepQueued) queued.add(op);
+    return op;
+  }
+
+  @override
+  Future<bool> cancelQueued(String opId) async {
+    calls.add('cancel $opId');
+    return queued.remove(opId);
+  }
+
+  @override
+  Future<void> act(Task task, String action, {String note = ''}) async => calls
+      .add(note.isEmpty ? '$action ${task.id}' : '$action ${task.id} $note');
 
   @override
   Future<void> tick(Task task, TaskStep step, {required bool done}) async =>
@@ -156,10 +224,14 @@ Task task(
   Map<String, Object?>? due,
   String priority = 'normal',
   String kind = 'personal',
+  String? visibility,
+  List<Map<String, Object?>> people = const [],
 }) => Task.fromJson({
   'id': id,
   'rev': 1,
   'kind': kind,
+  'visibility': ?visibility,
+  'people': people,
   'title': title,
   'status': status,
   'priority': priority,

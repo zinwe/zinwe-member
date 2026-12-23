@@ -359,9 +359,29 @@ final class SyncEngine {
   /// newest page when nothing is held.
   Future<void> openThreadSync(String key) async {
     openThread = key;
+    await _catchUp(key);
+  }
+
+  /// Lines after the highest one held, walking pages (a1c #4). With nothing
+  /// held, or a gap wider than [catchUpPages] pages, the held lines go and
+  /// the newest page is loaded: older ones come back through [loadOlder],
+  /// so the thread never shows a hole between old and new lines.
+  Future<void> _catchUp(String key) async {
     final after = await store.highestLineId(key);
-    final lines = await chat.lines(key, after: after);
-    await _putLines(key, lines);
+    if (after == null) {
+      await _putLines(key, await chat.lines(key));
+      return;
+    }
+    final r = await chat.linesAfter(key, after);
+    if (r.complete) {
+      await _putLines(key, r.lines);
+      return;
+    }
+    final newest = await chat.lines(key);
+    await store.transaction(() async {
+      await store.clearLines(key);
+      await _putLines(key, newest);
+    });
   }
 
   /// An older page of [key] (`before` the lowest id held).
@@ -762,10 +782,7 @@ final class SyncEngine {
     });
   }
 
-  Future<void> _fetchNewLines(String key) async {
-    final after = await store.highestLineId(key);
-    await _putLines(key, await chat.lines(key, after: after));
-  }
+  Future<void> _fetchNewLines(String key) => _catchUp(key);
 
   // --- reloads written down (`fetch: true`, R5) ----------------------------
 

@@ -469,6 +469,22 @@ final class LocalStore {
     return true;
   }
 
+  /// The person read [key] here (a 2xx from the read call): its unread count
+  /// goes to 0 at once, live channel on or off (a1c #5, #20). Only the
+  /// count changes; the row's `held_at` stays, so the next list load or
+  /// event still decides the rest.
+  Future<void> markConversationRead(String key) async {
+    final held = await conversation(key);
+    if (held == null || held.unread == 0) return;
+    final json = _decodeMap(held.json);
+    await (db.update(db.conversations)..where((t) => t.key.equals(key))).write(
+      ConversationsCompanion(
+        unread: const Value(0),
+        json: Value(jsonEncode({...json, 'unread': 0})),
+      ),
+    );
+  }
+
   /// `chat.conversation.removed`: same `at` rule (it is not final, X-09).
   Future<bool> removeConversation(
     String key, {
@@ -674,9 +690,27 @@ final class LocalStore {
   }
 
   /// `chat.message.deleted`: always applies, and the text goes at once.
+  /// The row keeps a readable line JSON (`id`, `by`, `at`, `deleted: true`;
+  /// no body, file or reply), so a thread can still draw "This message was
+  /// deleted" in its place (a1c #2).
   Future<void> deleteChatLine(String convKey, int id, {int? at}) async {
     final held = await line(convKey, id);
     final when = at ?? _now();
+    final heldJson = _decodeMap(held?.json);
+    final by = held?.byJson == null ? null : _decodeMap(held!.byJson);
+    final kept = <String, Object?>{
+      'id': id,
+      'by': ?(by ?? heldJson['by']),
+      'at':
+          heldJson['at'] ??
+          heldJson['created_at'] ??
+          DateTime.fromMicrosecondsSinceEpoch(
+            held?.at ?? when,
+            isUtc: true,
+          ).toIso8601String(),
+      'body': '',
+      'deleted': true,
+    };
     await db
         .into(db.lines)
         .insertOnConflictUpdate(
@@ -690,10 +724,25 @@ final class LocalStore {
             fileJson: const Value(null),
             replyToJson: const Value(null),
             deleted: const Value(true),
-            json: const Value('{}'),
+            json: Value(jsonEncode(kept)),
           ),
         );
   }
+
+  static Map<String, Object?> _decodeMap(String? text) {
+    if (text == null || text.isEmpty) return const {};
+    try {
+      final v = jsonDecode(text);
+      return v is Map<String, Object?> ? v : const {};
+    } on FormatException {
+      return const {};
+    }
+  }
+
+  /// Every held line of [convKey] goes (a thread whose gap was too wide to
+  /// fill: the newest page is loaded fresh, a1c #4).
+  Future<void> clearLines(String convKey) =>
+      (db.delete(db.lines)..where((t) => t.convKey.equals(convKey))).go();
 
   /// `admin_chat.message.deleted` (core C45): the line goes.
   Future<void> dropLine(String convKey, int id) => (db.delete(

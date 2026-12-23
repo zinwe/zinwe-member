@@ -3,6 +3,7 @@
 // L45 (no emoji).
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_features/zinwe_features.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
@@ -47,14 +48,26 @@ void main() {
       ]),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Chats'), findsOneWidget);
+    expect(find.text('Chat'), findsOneWidget);
     expect(find.text('Design team'), findsOneWidget);
     expect(find.text('2:05 PM'), findsOneWidget);
     expect(find.text('Yesterday'), findsOneWidget);
     expect(find.text('15 Dec'), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
-    expect(find.byIcon(Icons.push_pin_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.notifications_off_outlined), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('chat-g12')),
+        matching: find.byIcon(Icons.push_pin_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('chat-g13')),
+        matching: find.byIcon(Icons.notifications_off_outlined),
+      ),
+      findsOneWidget,
+    );
 
     await tester.tap(find.text('Unread 1'));
     await tester.pumpAndSettle();
@@ -88,6 +101,79 @@ void main() {
     await tester.tap(find.text('Mark as read'));
     await tester.pumpAndSettle();
     expect(repo.calls, ['mute g12 true', 'read g12']);
+  });
+
+  testWidgets('a1c #19 ChatList: "You:" and a tick on my last line, who is '
+      'typing in the row, the hold hint at the foot', (tester) async {
+    final repo = FakeChatRepo(
+      chats: [
+        ...chats.take(2),
+        ChatSummary(
+          key: 'g13',
+          title: 'Karan Mehta',
+          lastText: 'Sent it',
+          lastMine: true,
+          lastSeen: true,
+          lastAt: DateTime(2026, 12, 15, 9),
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      host(ChatListScreen(onOpen: (_) {}, now: () => now), [
+        chatRepoProvider.overrideWithValue(repo),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('You: Sent it'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-tick-g13')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-tick-g12')), findsNothing);
+    expect(find.byKey(const ValueKey('chat-hint')), findsOneWidget);
+    expect(
+      find.text('Hold a chat to mute, pin or mark it read'),
+      findsOneWidget,
+    );
+
+    repo.typingAll.add({
+      'g12': ['Priya Shah'],
+    });
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Priya is typing…'), findsOneWidget);
+    expect(find.text('Priya: Photos are resized'), findsNothing);
+    repo.typingAll.add(const {});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Priya: Photos are resized'), findsOneWidget);
+  });
+
+  testWidgets('a1c #9: a refused pin says the server\'s pin_limit sentence', (
+    tester,
+  ) async {
+    final repo = FakeChatRepo(chats: chats)
+      ..pinError = const HttpStatusError(statusCode: 409, code: 'pin_limit');
+    await tester.pumpWidget(
+      host(ChatListScreen(onOpen: (_) {}, now: () => now), [
+        chatRepoProvider.overrideWithValue(repo),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Karan Mehta'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pin to the top'));
+    await tester.pumpAndSettle();
+    expect(repo.calls, ['pin g13 true']);
+    expect(find.text('You can pin up to 3 chats.'), findsOneWidget);
+    expect(
+      chatChangeRefused(
+        const HttpStatusError(
+          statusCode: 409,
+          code: 'pin_limit',
+          detail: 'Only 3 pinned chats.',
+        ),
+      ),
+      'Only 3 pinned chats.',
+    );
+    expect(chatChangeRefused(Exception('x')), "Couldn't change that.");
   });
 
   testWidgets('ChatList: empty and loading states', (tester) async {
@@ -301,5 +387,144 @@ void main() {
       hasLength(1),
       reason: 'the start was reached: no more asks',
     );
+  });
+
+  testWidgets('a1c #19 thread header: the bell mutes, "…" pins and marks '
+      'read', (tester) async {
+    final repo = await openThread(
+      tester,
+      on: FakeChatRepo(chats: chats, lines: lines),
+    );
+    await tester.tap(find.byKey(const ValueKey('thread-bell')));
+    await tester.pumpAndSettle();
+    expect(repo.calls.last, 'mute g12 true');
+    await tester.tap(find.byKey(const ValueKey('thread-more')));
+    await tester.pumpAndSettle();
+    expect(find.text('Unpin from the top'), findsOneWidget);
+    await tester.tap(find.text('Unpin from the top'));
+    await tester.pumpAndSettle();
+    expect(repo.calls.last, 'pin g12 false');
+  });
+
+  testWidgets('a1c #5 #20: a line from someone else arriving while the '
+      'thread is open is marked read; leaving marks it too', (tester) async {
+    final repo = await openThread(tester);
+    expect(repo.calls.where((c) => c == 'read g12'), hasLength(1));
+    repo.thread.add([
+      ...lines,
+      ChatLineView(
+        id: 42,
+        body: 'And the banner?',
+        at: DateTime(2026, 12, 22, 14, 6),
+        sender: 'Karan Mehta',
+      ),
+    ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(repo.calls.where((c) => c == 'read g12'), hasLength(2));
+    // My own line does not need a read mark.
+    repo.thread.add([
+      ...lines,
+      ChatLineView(
+        id: 43,
+        body: 'Mine',
+        at: DateTime(2026, 12, 22, 14, 7),
+        mine: true,
+      ),
+    ]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(repo.calls.where((c) => c == 'read g12'), hasLength(2));
+  });
+
+  testWidgets('a1c #8: a failed edit keeps the text and edit mode; a failed '
+      'send puts the text back', (tester) async {
+    final repo = FakeChatRepo(lines: lines)
+      ..editError = Exception('offline')
+      ..sendError = Exception('disk full');
+    await openThread(tester, on: repo, at: DateTime(2026, 12, 22, 14, 10));
+    await tester.longPress(find.text('On it'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('composer-field')),
+      'On it now',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('composer-send')));
+    await tester.pumpAndSettle();
+    expect(repo.calls, contains('edit g12 41 "On it now"'));
+    expect(find.text('Editing your message'), findsOneWidget);
+    expect(find.text("Couldn't save that change. Try again."), findsOneWidget);
+    final field = tester.widget<TextField>(
+      find.byKey(const ValueKey('composer-field')),
+    );
+    expect(field.controller?.text, 'On it now');
+
+    await tester.tap(find.byKey(const ValueKey('composer-cancel')));
+    await tester.pumpAndSettle();
+    // Let the snack bar go: it sits over the composer.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('composer-field')), 'Hi');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('composer-send')));
+    await tester.pumpAndSettle();
+    expect(repo.calls, contains('send g12 "Hi" reply:null'));
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('composer-field')))
+          .controller
+          ?.text,
+      'Hi',
+    );
+  });
+
+  testWidgets('a1c #22: the 15-minute edit window counts on the server '
+      'clock', (tester) async {
+    Future<void> menuAt(DateTime server) async {
+      final repo = FakeChatRepo(lines: lines)..now = server;
+      await tester.pumpWidget(
+        host(const ChatThreadScreen(chatKey: 'g12', title: 'Design team'), [
+          chatRepoProvider.overrideWithValue(repo),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text('On it'));
+      await tester.pumpAndSettle();
+    }
+
+    await menuAt(DateTime(2026, 12, 22, 14, 10));
+    expect(find.text('Edit'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await menuAt(DateTime(2026, 12, 22, 14, 20));
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Delete'), findsOneWidget);
+  });
+
+  testWidgets('a1c #8: an older page that fails offline is not the start: '
+      'the next scroll asks again', (tester) async {
+    final many = [
+      for (var i = 0; i < 40; i++)
+        ChatLineView(
+          id: i + 1,
+          body: 'Line ${i + 1}',
+          at: DateTime(2026, 12, 22, 9, i),
+          sender: 'Karan Mehta',
+        ),
+    ];
+    final repo = FakeChatRepo(lines: many)..olderError = Exception('offline');
+    await openThread(tester, on: repo);
+    final list = find.byType(ListView);
+    await tester.drag(list, const Offset(0, 5000));
+    await tester.pumpAndSettle();
+    await tester.drag(list, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    await tester.drag(list, const Offset(0, 5000));
+    await tester.pumpAndSettle();
+    expect(repo.life.where((l) => l == 'older g12'), hasLength(2));
   });
 }

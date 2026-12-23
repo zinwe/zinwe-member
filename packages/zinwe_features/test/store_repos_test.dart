@@ -252,6 +252,71 @@ void main() {
       );
     });
 
+    test('a1c #2: a deleted line reads as deleted (no lost text, no broken '
+        'stream)', () async {
+      await store.putChatLine('g7', line(1, by: 5, body: 'Morning'));
+      await store.putChatLine('g7', line(2, body: 'Secret plan'));
+      await store.deleteChatLine('g7', 2);
+      final views = await repo.watchThread('g7').first;
+      expect(
+        [for (final l in views) (l.id, l.deleted, l.body)],
+        [(1, false, 'Morning'), (2, true, '')],
+      );
+      expect(views.last.mine, isTrue);
+    });
+
+    test('a1c #7: admin chat lines never show "edited"', () async {
+      await store.putAdminLine('admin', {
+        'id': 7,
+        'sender': 'owner',
+        'body': 'Please check',
+        'created_at': '2026-12-20T10:00:00Z',
+        'edited_at': '2026-12-20T10:05:00Z',
+      });
+      final views = await repo.watchThread('admin').first;
+      expect((views.single.body, views.single.edited), ('Please check', false));
+    });
+
+    test('a1c #5: a read mark the server took zeroes the held unread at '
+        'once (live off); a refused one keeps it', () async {
+      await store.putConversation('g7', {
+        'id': 7,
+        'kind': 'group',
+        'name': 'Design',
+        'unread': 3,
+      }, at: 1);
+      server.answer = (o) => (503, null);
+      await repo.markRead('g7');
+      expect((await repo.watchChats().first).single.unread, 3);
+      server.answer = (o) => (200, {'marked': 3});
+      await repo.markRead('g7');
+      expect((await repo.watchChats().first).single.unread, 0);
+    });
+
+    test('a1c #19: the list row knows my last line and whether someone saw '
+        'it', () async {
+      await store.putConversation('g7', {
+        'id': 7,
+        'kind': 'group',
+        'name': 'Design',
+      }, at: 1);
+      await store.putChatLine('g7', line(1, by: 5, body: 'Morning'));
+      var row = (await repo.watchChats().first).single;
+      expect((row.lastMine, row.lastSeen), (false, false));
+      await store.putChatLine(
+        'g7',
+        line(2, body: 'On it', at: '2026-12-22T05:01:00Z', seen: [4]),
+      );
+      row = (await repo.watchChats().first).single;
+      expect((row.lastMine, row.lastSeen), (true, false));
+      await store.putChatLine(
+        'g7',
+        line(2, body: 'On it', at: '2026-12-22T05:01:00Z', seen: [4, 5]),
+      );
+      row = (await repo.watchChats().first).single;
+      expect((row.lastMine, row.lastSeen), (true, true));
+    });
+
     test('a failed line retries by its client_ref', () async {
       final ref = await outbox.sendLine('g7', 'hello');
       await store.setPendingState(ref, 'failed');
@@ -326,6 +391,26 @@ void main() {
       expect(await repo.undo(task), UndoOutcome.locked);
       server.answer = (o) => (409, {'code': 'undo_conflict'});
       expect(await repo.undo(task), UndoOutcome.conflict);
+    });
+
+    test('a1c #10: a Done still queued can be taken back; a1c #18: seen, '
+        'help and cantdo are queued with their note', () async {
+      await store.putTask(taskJson(5, 3));
+      final task = (await repo.watchTasks().first).single;
+      final op = await repo.markDone(task);
+      expect(await repo.cancelQueued(op), isTrue);
+      expect(await outbox.ops(), isEmpty);
+      await repo.act(task, 'seen');
+      await repo.act(task, 'help', note: ' Stuck on the login ');
+      final ops = await outbox.ops();
+      expect(
+        [for (final o in ops) jsonDecode(o.payloadJson)],
+        [
+          {'action': 'seen'},
+          {'note': 'Stuck on the login', 'action': 'help'},
+        ],
+      );
+      expect(() => repo.act(task, 'approve'), throwsArgumentError);
     });
 
     test('a new task goes to the outbox with who.me and a client_id', () async {

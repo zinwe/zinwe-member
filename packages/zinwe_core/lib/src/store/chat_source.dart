@@ -25,12 +25,28 @@ abstract interface class ChatSource {
     int? before,
   });
 
+  /// Lines of [key] newer than [after], oldest first, walking pages until
+  /// a short page, at most [maxPages] (§6.3.5, a1c #4). `complete` is false
+  /// when lines were left past the cap: the gap is too wide to fill and the
+  /// caller loads the newest page fresh instead.
+  Future<LinesAfter> linesAfter(String key, int after, {int maxPages});
+
   /// True when [key]'s lines are admin chat MessageJSON.
   bool isAdmin(String key);
 
   /// Posts a line with a ready body (`body`, `reply_to`, `client_ref`, …).
   Future<Map<String, Object?>> send(String key, Map<String, Object?> body);
 }
+
+/// What [ChatSource.linesAfter] brought: the lines (oldest first) and
+/// whether every newer line came.
+typedef LinesAfter = ({List<Map<String, Object?>> lines, bool complete});
+
+/// How many pages a catch-up walks before it gives up on filling the gap.
+const int catchUpPages = 4;
+
+int? _lineId(Map<String, Object?> m) =>
+    m['id'] is num ? (m['id']! as num).toInt() : null;
 
 /// [ChatSource] for the member app (member-api C1–C5, A1–A2).
 final class MemberChatSource implements ChatSource {
@@ -90,6 +106,70 @@ final class MemberChatSource implements ChatSource {
     return _api.linesJson(id, after: after, before: before);
   }
 
+  /// C4 pages `after` 200 at a time, oldest first; A1 has `before` only
+  /// (newest first, 50 a page), so it walks back from the newest page down
+  /// to [after].
+  @override
+  Future<LinesAfter> linesAfter(
+    String key,
+    int after, {
+    int maxPages = catchUpPages,
+  }) async {
+    final out = <int, Map<String, Object?>>{};
+    if (isAdmin(key)) {
+      int? before;
+      for (var i = 0; i < maxPages; i++) {
+        final page = await _api.adminLinesJson(before: before);
+        var reached = page.length < adminPage;
+        int? lowest;
+        for (final m in page) {
+          final id = _lineId(m);
+          if (id == null) continue;
+          if (id <= after) {
+            reached = true;
+          } else {
+            out[id] = m;
+          }
+          if (lowest == null || id < lowest) lowest = id;
+        }
+        if (reached || lowest == null) {
+          return (lines: _sorted(out), complete: true);
+        }
+        before = lowest;
+      }
+      return (lines: _sorted(out), complete: false);
+    }
+    final id = _groupId(key);
+    if (id == null) {
+      return (lines: const <Map<String, Object?>>[], complete: true);
+    }
+    var cursor = after;
+    for (var i = 0; i < maxPages; i++) {
+      final page = await _api.linesJson(id, after: cursor, limit: groupPage);
+      var highest = cursor;
+      for (final m in page) {
+        final lineId = _lineId(m);
+        if (lineId == null || lineId <= after) continue;
+        out[lineId] = m;
+        if (lineId > highest) highest = lineId;
+      }
+      if (page.length < groupPage || highest == cursor) {
+        return (lines: _sorted(out), complete: true);
+      }
+      cursor = highest;
+    }
+    return (lines: _sorted(out), complete: false);
+  }
+
+  /// C4's largest page.
+  static const int groupPage = 200;
+
+  /// A1's page.
+  static const int adminPage = 50;
+
+  static List<Map<String, Object?>> _sorted(Map<int, Map<String, Object?>> m) =>
+      [for (final k in m.keys.toList()..sort()) m[k]!];
+
   @override
   Future<Map<String, Object?>> send(
     String key,
@@ -128,6 +208,13 @@ final class NoChatSource implements ChatSource {
     int? after,
     int? before,
   }) async => const [];
+
+  @override
+  Future<LinesAfter> linesAfter(
+    String key,
+    int after, {
+    int maxPages = catchUpPages,
+  }) async => (lines: const <Map<String, Object?>>[], complete: true);
 
   @override
   Future<Map<String, Object?>> send(String key, Map<String, Object?> body) =>

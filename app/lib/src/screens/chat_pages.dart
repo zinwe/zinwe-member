@@ -19,27 +19,18 @@ class ChatsPage extends ConsumerWidget {
       ChatListScreen(onOpen: (key) => context.push(AppRoutes.chat(key)));
 }
 
-/// MB9a thread; its title comes from the chat list in the store.
-class ChatThreadPage extends ConsumerWidget {
+/// MB9a thread; the screen reads its title from the chat list in the store
+/// (one watch query for the life of the screen, a1c #9).
+class ChatThreadPage extends StatelessWidget {
   const ChatThreadPage({required this.chatKey, super.key});
 
   final String chatKey;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final repo = ref.watch(chatRepoProvider);
-    return StreamBuilder<List<ChatSummary>>(
-      stream: repo?.watchChats(),
-      builder: (context, snap) {
-        final chat = snap.data?.where((c) => c.key == chatKey).firstOrNull;
-        return ChatThreadScreen(
-          chatKey: chatKey,
-          title: chat?.title ?? (chatKey == 'admin' ? 'Admin chat' : 'Chat'),
-          onBack: () => context.canPop() ? context.pop() : context.go('/'),
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => ChatThreadScreen(
+    chatKey: chatKey,
+    onBack: () => context.canPop() ? context.pop() : context.go('/'),
+  );
 }
 
 /// MB10a task list.

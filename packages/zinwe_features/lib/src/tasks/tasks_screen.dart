@@ -9,14 +9,17 @@ import 'add_task_sheet.dart';
 import 'task_bits.dart';
 import 'tasks_repo.dart';
 
-/// MB10a Tasks (app boards Tasks-myTasks / -undoWindow): open before done,
-/// newest first (D2, L28); tick a card → "Done · Undo" for 3 s, then an
-/// Undo button with the m:ss left on the done card (D1).
+/// MB10a Tasks (app boards Tasks-myTasks / -personal / -undoWindow): the
+/// "My tasks N / Personal N" tabs and "+ New task"; open before done,
+/// newest first (D2, L28); tick a card → "Done · Undo" for 3 s (an Undo
+/// while the Done is still queued takes it back), then an Undo button with
+/// the m:ss left on the done card (D1).
 class TasksScreen extends ConsumerStatefulWidget {
   const TasksScreen({
     required this.onOpen,
     required this.ownerName,
     this.tick = const Duration(seconds: 1),
+    this.undoWait = const Duration(seconds: 5),
     super.key,
   });
 
@@ -28,6 +31,9 @@ class TasksScreen extends ConsumerStatefulWidget {
   /// How often undo countdowns redraw.
   final Duration tick;
 
+  /// How long an Undo waits for a Done already on its way to come back.
+  final Duration undoWait;
+
   @override
   ConsumerState<TasksScreen> createState() => _TasksScreenState();
 }
@@ -38,6 +44,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   Stream<List<Task>>? _tasks;
   Stream<Set<int>>? _pending;
   int? _self;
+
+  /// The Personal tab (board Tasks-personal); else My tasks.
+  bool _personal = false;
 
   @override
   void initState() {
@@ -66,8 +75,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   }
 
   Future<void> _done(TasksRepo repo, Task t) async {
+    final String opId;
     try {
-      await repo.markDone(t);
+      opId = await repo.markDone(t);
     } on Object {
       _say("Couldn't mark that done.");
       return;
@@ -76,28 +86,35 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     showZinweUndoToast(
       context,
       word: 'Done',
-      onUndo: () => unawaited(_undo(repo, t.id)),
+      onUndo: () => unawaited(_undo(repo, t.id, queued: opId)),
     );
   }
 
-  Future<void> _undo(TasksRepo repo, int id) async {
-    // The done must have landed first: its `my_undo` names what to undo.
-    final latest = await repo.watchTasks().first;
-    final task = latest.where((t) => t.id == id).firstOrNull;
-    if (task == null || task.myUndo == null) {
-      _say('Hold on: the Done is still being sent.');
-      return;
-    }
-    final r = await repo.undo(task);
-    if (r != UndoOutcome.undone) {
-      _say(undoRefused(widget.ownerName, locked: r == UndoOutcome.locked));
-    }
+  Future<void> _undo(TasksRepo repo, int id, {String? queued}) async {
+    final say = await undoDone(
+      repo,
+      id,
+      owner: widget.ownerName,
+      queued: queued,
+      wait: widget.undoWait,
+    );
+    if (say != null) _say(say);
   }
 
   void _say(String text) {
     if (!mounted) return;
     ScaffoldMessenger.maybeOf(context)
         ?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _add(TasksRepo repo) async {
+    final added = await showAddTaskSheet(
+      context,
+      repo: repo,
+      ownerName: widget.ownerName,
+    );
+    // A member's new task is always personal (L39): show it.
+    if (added == true && mounted) setState(() => _personal = true);
   }
 
   @override
@@ -111,22 +128,6 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
         elevation: 0,
         title: const Text('Tasks', style: ZinweType.pageTitle),
       ),
-      floatingActionButton: repo == null
-          ? null
-          : FloatingActionButton.extended(
-              key: const ValueKey('tasks-add'),
-              backgroundColor: ZinweColors.accent,
-              foregroundColor: ZinweColors.surface,
-              icon: const Icon(Icons.add),
-              label: const Text('Add task'),
-              onPressed: () => unawaited(
-                showAddTaskSheet(
-                  context,
-                  repo: repo,
-                  ownerName: widget.ownerName,
-                ),
-              ),
-            ),
       body: repo == null
           ? const ZinweLoadingState()
           : StreamBuilder<Set<int>>(
@@ -137,19 +138,128 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                   if (snap.hasError) return const ZinweErrorState();
                   final tasks = snap.data;
                   if (tasks == null) return const ZinweLoadingState();
-                  return _list(repo, tasks, pendingSnap.data ?? const {});
+                  return _page(repo, tasks, pendingSnap.data ?? const {});
                 },
               ),
             ),
     );
   }
 
+  Widget _page(TasksRepo repo, List<Task> all, Set<int> pending) {
+    final mine = [
+      for (final t in all)
+        if (t.kind != 'personal') t,
+    ];
+    final personal = [
+      for (final t in all)
+        if (t.kind == 'personal') t,
+    ];
+    int openOf(List<Task> l) => l.where((t) => !doneForMe(t, _self)).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            ZinweSpacing.screen,
+            ZinweSpacing.x2,
+            ZinweSpacing.screen,
+            ZinweSpacing.x2,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: SegmentedButton<bool>(
+                  key: const ValueKey('tasks-tabs'),
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(
+                      value: false,
+                      label: Text(
+                        'My tasks ${openOf(mine)}',
+                        key: const ValueKey('tasks-tab-mine'),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text(
+                        'Personal ${openOf(personal)}',
+                        key: const ValueKey('tasks-tab-personal'),
+                      ),
+                    ),
+                  ],
+                  selected: {_personal},
+                  onSelectionChanged: (s) =>
+                      setState(() => _personal = s.first),
+                ),
+              ),
+              const SizedBox(width: ZinweSpacing.x2),
+              FilledButton.icon(
+                key: const ValueKey('tasks-add'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: ZinweColors.accent,
+                  foregroundColor: ZinweColors.ink,
+                  minimumSize: const Size(0, ZinweSpacing.touchTarget),
+                ),
+                icon: const Icon(Icons.add),
+                label: const Text('New task'),
+                onPressed: () => unawaited(_add(repo)),
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: _list(repo, _personal ? personal : mine, pending)),
+      ],
+    );
+  }
+
   Widget _list(TasksRepo repo, List<Task> all, Set<int> pending) {
+    final banner = _personal
+        ? Padding(
+            key: const ValueKey('tasks-private-note'),
+            padding: const EdgeInsets.only(bottom: ZinweSpacing.x2),
+            child: Container(
+              padding: const EdgeInsets.all(ZinweSpacing.x3),
+              decoration: BoxDecoration(
+                color: ZinweColors.surface2,
+                borderRadius: BorderRadius.circular(ZinweRadii.control),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.lock_outline,
+                    size: 18,
+                    color: ZinweColors.ink2,
+                  ),
+                  const SizedBox(width: ZinweSpacing.x2),
+                  Expanded(
+                    child: Text(
+                      privateNote(widget.ownerName),
+                      style: ZinweType.small,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          )
+        : null;
     if (all.isEmpty) {
-      return const ZinweEmptyState(
-        title: 'No tasks yet',
-        message: 'Tasks given to you and your own show here.',
-        icon: Icons.check_circle_outline,
+      return ListView(
+        padding: const EdgeInsets.symmetric(horizontal: ZinweSpacing.screen),
+        children: [
+          ?banner,
+          _personal
+              ? const ZinweEmptyState(
+                  title: 'No personal tasks',
+                  message: 'Tap New task to add one for yourself.',
+                  icon: Icons.check_circle_outline,
+                )
+              : const ZinweEmptyState(
+                  title: 'No tasks yet',
+                  message: 'Tasks given to you show here.',
+                  icon: Icons.check_circle_outline,
+                ),
+        ],
       );
     }
     final ordered = memberOrder(all, _self);
@@ -165,6 +275,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
         96,
       ),
       children: [
+        ?banner,
         ZinweSectionHeader('Open', count: open.length),
         for (final t in open)
           Padding(
@@ -172,15 +283,18 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
             padding: const EdgeInsets.only(bottom: ZinweSpacing.x2),
             child: ZinweTaskCard(
               title: t.title,
-              pills: taskPills(t, local),
-              subtitle: t.kind == 'personal' ? 'My task' : t.memberName,
+              pills: [
+                ...taskPills(t, local),
+                ?visibilityPill(t, widget.ownerName),
+              ],
+              subtitle: fromLine(t, _self, widget.ownerName),
               pending: pending.contains(t.id),
               onCheck: () => unawaited(_done(repo, t)),
               onTap: () => widget.onOpen(t.id),
             ),
           ),
         if (done.isNotEmpty) ZinweSectionHeader('Done', count: done.length),
-        for (final t in done) _doneCard(repo, t, now, pending),
+        for (final t in done) _doneCard(repo, t, now, local, pending),
         Padding(
           padding: const EdgeInsets.only(top: ZinweSpacing.x4),
           child: Text(
@@ -194,7 +308,13 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     );
   }
 
-  Widget _doneCard(TasksRepo repo, Task t, DateTime now, Set<int> pending) {
+  Widget _doneCard(
+    TasksRepo repo,
+    Task t,
+    DateTime now,
+    DateTime local,
+    Set<int> pending,
+  ) {
     final left = undoLeft(t, now);
     final canUndo = left != null && left > Duration.zero;
     return Padding(
@@ -203,6 +323,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
       child: ZinweTaskCard(
         title: t.title,
         done: true,
+        subtitle: doneLine(t, doneAtForMe(t, _self), widget.ownerName, local),
         pending: pending.contains(t.id),
         undoLeft: canUndo ? left : null,
         onUndo: canUndo ? () => unawaited(_undo(repo, t.id)) : null,

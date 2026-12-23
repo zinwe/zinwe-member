@@ -6,19 +6,21 @@ import 'package:zinwe_ui/zinwe_ui.dart';
 import '../words.dart';
 import 'tasks_repo.dart';
 
-/// Opens the one add-task sheet (app board AddTask-filled).
-Future<void> showAddTaskSheet(
+/// Opens the one add-task sheet (app board AddTask-filled). True once a
+/// task was added.
+Future<bool?> showAddTaskSheet(
   BuildContext context, {
   required TasksRepo repo,
   required String ownerName,
-}) => showZinweSheet<void>(
+}) => showZinweSheet<bool>(
   context: context,
   title: 'New task',
   builder: (context) => AddTaskSheet(repo: repo, ownerName: ownerName),
 );
 
-/// MB10a AddTask: title, Who (members: Me only, L39), due date and time,
-/// Normal / High, a checklist and a note. Saved through the outbox, so it
+/// MB10a AddTask: "What needs doing?", Who (members: Me only, L39, with
+/// "A personal task. Private: only you see it."), Today / Tomorrow / Pick
+/// date and a time, Normal / High, a checklist and a note. Saved through the outbox, so it
 /// works offline.
 class AddTaskSheet extends StatefulWidget {
   const AddTaskSheet({required this.repo, required this.ownerName, super.key});
@@ -67,6 +69,29 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
       : '${_time!.hour.toString().padLeft(2, '0')}:'
             '${_time!.minute.toString().padLeft(2, '0')}';
 
+  static const Duration _oneDay = Duration(days: 1);
+
+  static DateTime _today(DateTime now) =>
+      DateTime(now.year, now.month, now.day);
+
+  bool _same(DateTime? a, DateTime b) =>
+      a != null && a.year == b.year && a.month == b.month && a.day == b.day;
+
+  /// Today or Tomorrow chose the date (not the picker).
+  bool _isQuick(DateTime now) =>
+      _same(_date, _today(now)) || _same(_date, _today(now).add(_oneDay));
+
+  Widget _dayChip(String key, String label, DateTime day) => ChoiceChip(
+    key: ValueKey(key),
+    label: Text(label),
+    selected: _same(_date, day),
+    showCheckmark: false,
+    onSelected: (on) => setState(() {
+      _date = on ? day : null;
+      if (!on) _time = null;
+    }),
+  );
+
   bool get _ok {
     final t = _title.text.trim();
     return t.isNotEmpty && t.length <= titleMax && !_saving;
@@ -105,7 +130,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
           note: _note.text,
         ),
       );
-      if (mounted) Navigator.of(context).pop();
+      if (mounted) Navigator.of(context).pop(true);
     } on Object {
       if (mounted) {
         setState(() => _saving = false);
@@ -136,8 +161,8 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
         children: [
           ZinweTextField(
             key: const ValueKey('add-title'),
-            label: 'Title',
-            hint: 'What needs doing?',
+            label: 'What needs doing?',
+            hint: 'Say it in a few words',
             controller: _title,
             autofocus: true,
             textInputAction: TextInputAction.next,
@@ -149,6 +174,24 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
             child: ZinwePill('Me', tone: ZinwePillTone.warn),
           ),
           const SizedBox(height: ZinweSpacing.x2),
+          Row(
+            key: const ValueKey('add-private'),
+            children: [
+              const Icon(
+                Icons.lock_outline,
+                size: 16,
+                color: ZinweColors.muted,
+              ),
+              const SizedBox(width: ZinweSpacing.x2),
+              Expanded(
+                child: Text(
+                  'A personal task. Private: only you see it.',
+                  style: ZinweType.small.copyWith(color: ZinweColors.muted),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: ZinweSpacing.x1),
           Text(
             'To give a task to someone else, ask ${widget.ownerName}.',
             key: const ValueKey('add-who-hint'),
@@ -157,21 +200,26 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
           _label('Due'),
           Wrap(
             spacing: ZinweSpacing.x2,
+            runSpacing: ZinweSpacing.x2,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              OutlinedButton.icon(
+              _dayChip('add-today', 'Today', _today(now)),
+              _dayChip('add-tomorrow', 'Tomorrow', _today(now).add(_oneDay)),
+              ChoiceChip(
                 key: const ValueKey('add-date'),
-                icon: const Icon(Icons.event_outlined, size: 18),
                 label: Text(
-                  _dateText == null
-                      ? 'Add a date'
+                  _date == null || _isQuick(now)
+                      ? 'Pick date'
                       : dueLabel(_dateText!, null, now),
                 ),
-                onPressed: () => unawaited(_pickDate()),
+                selected: _date != null && !_isQuick(now),
+                showCheckmark: false,
+                onSelected: (_) => unawaited(_pickDate()),
               ),
               if (_date != null)
-                OutlinedButton.icon(
+                ActionChip(
                   key: const ValueKey('add-time'),
-                  icon: const Icon(Icons.schedule, size: 18),
+                  avatar: const Icon(Icons.schedule, size: 18),
                   label: Text(
                     _time == null ? 'Add a time' : _time!.format(context),
                   ),
@@ -179,6 +227,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
                 ),
               if (_date != null)
                 IconButton(
+                  key: const ValueKey('add-no-date'),
                   tooltip: 'No due date',
                   icon: const Icon(Icons.close, size: 18),
                   onPressed: () => setState(() {

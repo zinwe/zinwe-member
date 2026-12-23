@@ -1,5 +1,7 @@
 // MB5a: the store's "which copy wins" rules (core R2, tasks §8), the keep
 // rules (specs/v20.md §6.1) and the one-time move of the live cursor.
+import 'dart:convert';
+
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -171,6 +173,18 @@ void main() {
         await store.deleteChatLine(key, 12, at: 50);
         final gone = (await store.line(key, 12))!;
         expect((gone.deleted, gone.body), (true, ''));
+        // a1c #2: the row keeps a line JSON a thread can read: id, who,
+        // when, deleted; never the old text.
+        final kept = jsonDecode(gone.json) as Map<String, Object?>;
+        expect(kept['id'], 12);
+        expect(kept['deleted'], true);
+        expect(kept['at'], isNotNull);
+        expect(kept['by'], isA<Map<String, Object?>>());
+        expect(gone.json, isNot(contains('secret')));
+        // A delete for a line never held still has a readable row.
+        await store.deleteChatLine(key, 13, at: 60);
+        final bare = jsonDecode((await store.line(key, 13))!.json) as Map;
+        expect((bare['id'], bare['deleted']), (13, true));
         expect(
           await store.putChatLine(
             key,
@@ -229,6 +243,37 @@ void main() {
         isTrue,
       );
       expect((await store.conversations()).single.title, 'Back');
+    });
+
+    test('a read here zeroes the unread count at once and keeps held_at, '
+        'so the next newer load still decides (a1c #5, #20)', () async {
+      await store.putConversation('g1', {
+        'id': 1,
+        'name': 'Design',
+        'unread': 4,
+      }, at: 100);
+      await store.markConversationRead('g1');
+      final row = (await store.conversation('g1'))!;
+      expect((row.unread, row.heldAt), (0, 100));
+      expect(jsonDecode(row.json), containsPair('unread', 0));
+      await store.markConversationRead('g9'); // not held: nothing happens
+      expect(
+        await store.putConversation('g1', {
+          'id': 1,
+          'name': 'Design',
+          'unread': 1,
+        }, at: 200),
+        isTrue,
+      );
+      expect((await store.conversation('g1'))!.unread, 1);
+    });
+
+    test('clearLines drops one thread only', () async {
+      await store.putChatLine('g1', {'id': 1, 'at': '2026-12-20T10:00:00Z'});
+      await store.putChatLine('g2', {'id': 2, 'at': '2026-12-20T10:00:00Z'});
+      await store.clearLines('g1');
+      expect(await store.lines('g1'), isEmpty);
+      expect(await store.lines('g2'), hasLength(1));
     });
   });
 

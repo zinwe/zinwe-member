@@ -5,16 +5,19 @@ import 'package:material_ui/material_ui.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
 import '../words.dart';
+import 'chat_list_screen.dart' show chatChangeRefused, typingLine;
 import 'chat_models.dart';
 import 'chat_repo.dart';
 
 /// MB9a ChatThread (app boards ChatThread-thread / -reply): bubbles with
-/// "Seen" ticks (L43), date pills, typing, reply, edit, delete; the
-/// composer has "+", "Message {name}" and the mic, no emoji (L45).
+/// "Seen" ticks (L43), date pills, typing, reply, edit, delete; the header
+/// has the bell (mute) and "…" (pin, mark as read); the composer has "+",
+/// "Message {name}" and the mic, no emoji (L45). Lines from others that
+/// arrive while the thread is open are marked read, and once more on close.
 class ChatThreadScreen extends ConsumerStatefulWidget {
   const ChatThreadScreen({
     required this.chatKey,
-    required this.title,
+    this.title,
     this.onBack,
     this.onAttach,
     this.now,
@@ -23,8 +26,9 @@ class ChatThreadScreen extends ConsumerStatefulWidget {
 
   final String chatKey;
 
-  /// The chat's name: the app bar and "Message {name}".
-  final String title;
+  /// The chat's name until the list in the store names it: the app bar and
+  /// "Message {name}".
+  final String? title;
   final VoidCallback? onBack;
 
   /// "+": files and photos (MB9b). Null shows it disabled.
@@ -41,14 +45,23 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   final ScrollController _scroll = ScrollController();
   bool _loadingOlder = false;
   bool _atStart = false;
+  bool _olderFailed = false;
   ChatLineView? _replyTo;
   ChatLineView? _editing;
   Timer? _typingAgain;
   Timer? _draftSave;
+  Timer? _readSoon;
   bool _typing = false;
   ChatRepo? _repo;
-  Stream<List<ChatLineView>>? _lines;
+  StreamSubscription<List<ChatLineView>>? _linesSub;
+  List<ChatLineView>? _lines;
+  Object? _linesError;
   Stream<List<String>>? _typers;
+  Stream<List<ChatSummary>>? _chats;
+
+  /// The newest line from someone else already marked read here.
+  int _readUpTo = 0;
+  bool _unreadSince = false;
 
   @override
   void initState() {
@@ -60,9 +73,19 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   void _bind(ChatRepo repo) {
     if (identical(repo, _repo)) return;
     _repo?.closed(widget.chatKey);
+    unawaited(_linesSub?.cancel());
     _repo = repo;
-    _lines = repo.watchThread(widget.chatKey);
+    _lines = null;
+    _linesSub = repo
+        .watchThread(widget.chatKey)
+        .listen(
+          _onLines,
+          onError: (Object e) {
+            if (mounted) setState(() => _linesError = e);
+          },
+        );
     _typers = repo.watchTyping(widget.chatKey);
+    _chats = repo.watchChats();
     unawaited(repo.opened(widget.chatKey));
     unawaited(repo.markRead(widget.chatKey));
     unawaited(
@@ -70,6 +93,40 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
         if (mounted && _text.text.isEmpty && d.isNotEmpty) _text.text = d;
       }),
     );
+  }
+
+  void _onLines(List<ChatLineView> lines) {
+    if (!mounted) return;
+    final first = _lines == null;
+    setState(() {
+      _lines = lines;
+      _linesError = null;
+    });
+    var newest = 0;
+    for (final l in lines) {
+      final id = l.id;
+      if (id != null && !l.mine && id > newest) newest = id;
+    }
+    if (first) {
+      // The open itself sent the read mark.
+      _readUpTo = newest;
+      return;
+    }
+    if (newest > _readUpTo) {
+      // A line from someone else arrived while the thread is on screen:
+      // mark it read so its sender sees "Seen" (L43, a1c #5).
+      _readUpTo = newest;
+      _unreadSince = true;
+      _readSoon?.cancel();
+      _readSoon = Timer(const Duration(milliseconds: 400), _markRead);
+    }
+  }
+
+  void _markRead() {
+    final repo = _repo;
+    if (repo == null || !_unreadSince) return;
+    _unreadSince = false;
+    unawaited(repo.markRead(widget.chatKey));
   }
 
   void _onText() {
@@ -95,17 +152,30 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   /// The list is reversed: its far end is the oldest line held.
   void _onScroll() {
     final repo = _repo;
-    if (repo == null || _loadingOlder || _atStart || !_scroll.hasClients) {
+    if (repo == null || !_scroll.hasClients) return;
+    final p = _scroll.position;
+    if (p.pixels < p.maxScrollExtent - 200) {
+      // Scrolled away from the oldest line: a failed page may ask again.
+      _olderFailed = false;
       return;
     }
-    final p = _scroll.position;
-    if (p.pixels < p.maxScrollExtent - 200) return;
+    if (_loadingOlder || _atStart || _olderFailed) return;
     _loadingOlder = true;
     unawaited(
-      repo.loadOlder(widget.chatKey).then((n) {
-        _loadingOlder = false;
-        if (n == 0) _atStart = true;
-      }),
+      repo
+          .loadOlder(widget.chatKey)
+          .then(
+            (n) {
+              _loadingOlder = false;
+              if (n == 0) _atStart = true;
+            },
+            // Offline: not the start. The next scroll back up tries again
+            // (a1c #8), not every pixel of this one.
+            onError: (Object _) {
+              _loadingOlder = false;
+              _olderFailed = true;
+            },
+          ),
     );
   }
 
@@ -119,6 +189,9 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   void dispose() {
     _stopTyping();
     _draftSave?.cancel();
+    _readSoon?.cancel();
+    _markRead();
+    unawaited(_linesSub?.cancel());
     final repo = _repo;
     if (repo != null && _editing == null) {
       unawaited(repo.saveDraft(widget.chatKey, _text.text));
@@ -136,22 +209,38 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     if (repo == null || body.isEmpty) return;
     final editing = _editing;
     final reply = _replyTo;
+    if (editing != null && editing.id != null) {
+      await _saveEdit(repo, editing, body);
+      return;
+    }
     _stopTyping();
-    setState(() {
-      _editing = null;
-      _replyTo = null;
-    });
+    setState(() => _replyTo = null);
     _text.clear();
     try {
-      if (editing != null && editing.id != null) {
-        await repo.edit(widget.chatKey, editing.id!, body);
-      } else {
-        await repo.send(widget.chatKey, body, replyTo: reply?.id);
-      }
+      // Queued in the outbox: it shows at once and survives offline.
+      await repo.send(widget.chatKey, body, replyTo: reply?.id);
       await repo.saveDraft(widget.chatKey, '');
     } on Object {
-      if (mounted) _toast("Couldn't save that change.");
+      if (mounted) {
+        _text.text = body;
+        setState(() => _replyTo = reply);
+        _toast("Couldn't send that. Try again.");
+      }
     }
+  }
+
+  /// An edit is sent online only. The text and edit mode stay until the
+  /// server took it; on failure nothing typed is lost (a1c #8, #22).
+  Future<void> _saveEdit(ChatRepo repo, ChatLineView line, String body) async {
+    try {
+      await repo.edit(widget.chatKey, line.id!, body);
+    } on Object {
+      if (mounted) _toast("Couldn't save that change. Try again.");
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _editing = null);
+    _text.clear();
   }
 
   void _toast(String text) =>
@@ -162,7 +251,9 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     final repo = _repo;
     if (repo == null || line.deleted || line.pending) return;
     final can = repo.abilities(widget.chatKey);
-    final now = (widget.now ?? DateTime.now)();
+    // The 15-minute window counts on the server's clock (a1c #22).
+    final now = widget.now?.call() ?? await repo.serverNow();
+    if (!mounted) return;
     final canEdit =
         can.edit &&
         line.mine &&
@@ -226,10 +317,78 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     }
   }
 
+  Future<void> _flag(Future<void> Function() f) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await f();
+    } on Object catch (e) {
+      messenger?.showSnackBar(SnackBar(content: Text(chatChangeRefused(e))));
+    }
+  }
+
+  List<Widget> _actions(ChatRepo repo, ChatSummary? chat) {
+    final group = chat != null && !chat.admin;
+    return [
+      if (group)
+        IconButton(
+          key: const ValueKey('thread-bell'),
+          icon: Icon(
+            chat.muted
+                ? Icons.notifications_off_outlined
+                : Icons.notifications_none,
+          ),
+          tooltip: chat.muted ? 'Unmute this chat' : 'Mute this chat',
+          onPressed: () => unawaited(
+            _flag(() => repo.setMuted(widget.chatKey, muted: !chat.muted)),
+          ),
+        ),
+      PopupMenuButton<String>(
+        key: const ValueKey('thread-more'),
+        icon: const Icon(Icons.more_horiz),
+        tooltip: 'More',
+        onSelected: (v) => unawaited(
+          _flag(
+            () => switch (v) {
+              'pin' => repo.setPinned(widget.chatKey, pinned: true),
+              'unpin' => repo.setPinned(widget.chatKey, pinned: false),
+              _ => repo.markRead(widget.chatKey),
+            },
+          ),
+        ),
+        itemBuilder: (context) => [
+          if (group)
+            PopupMenuItem(
+              value: chat.pinned ? 'unpin' : 'pin',
+              child: Text(
+                chat.pinned ? 'Unpin from the top' : 'Pin to the top',
+              ),
+            ),
+          const PopupMenuItem(value: 'read', child: Text('Mark as read')),
+        ],
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(chatRepoProvider);
     if (repo != null) _bind(repo);
+    return StreamBuilder<List<ChatSummary>>(
+      stream: _chats,
+      builder: (context, chatsSnap) {
+        final chat = chatsSnap.data
+            ?.where((c) => c.key == widget.chatKey)
+            .firstOrNull;
+        final title =
+            chat?.title ??
+            widget.title ??
+            (widget.chatKey == ChatRepoKeys.admin ? 'Admin chat' : 'Chat');
+        return _scaffold(repo, chat, title);
+      },
+    );
+  }
+
+  Widget _scaffold(ChatRepo? repo, ChatSummary? chat, String title) {
     return Scaffold(
       backgroundColor: ZinweColors.surface,
       appBar: AppBar(
@@ -242,10 +401,11 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                 tooltip: 'Back',
                 onPressed: widget.onBack,
               ),
+        actions: repo == null ? null : _actions(repo, chat),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.title, style: ZinweType.heading),
+            Text(title, style: ZinweType.heading),
             if (_typers != null)
               StreamBuilder<List<String>>(
                 stream: _typers,
@@ -253,9 +413,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                   final names = snap.data ?? const [];
                   if (names.isEmpty) return const SizedBox.shrink();
                   return Text(
-                    names.length == 1
-                        ? '${names.single} is typing…'
-                        : '${names.length} people are typing…',
+                    typingLine(names),
                     style: ZinweType.small.copyWith(
                       color: ZinweColors.accentText,
                     ),
@@ -269,28 +427,25 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
           ? const ZinweLoadingState()
           : Column(
               children: [
-                Expanded(
-                  child: StreamBuilder<List<ChatLineView>>(
-                    stream: _lines,
-                    builder: (context, snap) {
-                      if (snap.hasError) return const ZinweErrorState();
-                      final lines = snap.data;
-                      if (lines == null) return const ZinweLoadingState();
-                      if (lines.isEmpty) {
-                        return const ZinweEmptyState(
-                          title: 'No messages yet',
-                          message: 'Say hello.',
-                          icon: Icons.chat_bubble_outline,
-                        );
-                      }
-                      return _thread(lines);
-                    },
-                  ),
-                ),
-                _composer(),
+                Expanded(child: _body()),
+                _composer(title),
               ],
             ),
     );
+  }
+
+  Widget _body() {
+    if (_linesError != null) return const ZinweErrorState();
+    final lines = _lines;
+    if (lines == null) return const ZinweLoadingState();
+    if (lines.isEmpty) {
+      return const ZinweEmptyState(
+        title: 'No messages yet',
+        message: 'Say hello.',
+        icon: Icons.chat_bubble_outline,
+      );
+    }
+    return _thread(lines);
   }
 
   Widget _thread(List<ChatLineView> lines) {
@@ -341,7 +496,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
     );
   }
 
-  Widget _composer() {
+  Widget _composer(String title) {
     final replying = _replyTo;
     final editing = _editing;
     final has = _text.text.trim().isNotEmpty;
@@ -419,7 +574,7 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
                     textCapitalization: TextCapitalization.sentences,
                     style: ZinweType.chat,
                     decoration: InputDecoration(
-                      hintText: 'Message ${widget.title}',
+                      hintText: 'Message $title',
                       filled: true,
                       fillColor: ZinweColors.surface2,
                       contentPadding: const EdgeInsets.symmetric(
