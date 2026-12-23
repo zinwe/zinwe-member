@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_app/src/app.dart';
+import 'package:zinwe_app/src/data.dart';
 import 'package:zinwe_app/src/platform/outside.dart';
 import 'package:zinwe_core/testing.dart';
 import 'package:zinwe_core/zinwe_core.dart';
@@ -130,6 +131,7 @@ final class Rig {
           pushMessagingProvider.overrideWithValue(push),
           notifyBridgeProvider.overrideWithValue(notify),
           notifyDispatcherHandleProvider.overrideWithValue(null),
+          ...memberFileOverrides,
         ],
         child: const ZinweApp(),
       ),
@@ -139,7 +141,8 @@ final class Rig {
 }
 
 /// `GET /api/member/me/` (core §4.3).
-Map<String, Object?> meJson({bool needs = false}) => {
+Map<String, Object?> meJson({bool needs = false, String? filesSend}) => {
+  'files_send': ?filesSend,
   'member': {
     'id': 34,
     'name': 'Karan Mehta',

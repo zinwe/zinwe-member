@@ -315,6 +315,11 @@ class _TaskOpenScreenState extends ConsumerState<TaskOpenScreen> {
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(tasksRepoProvider);
+    // Kept live while the screen is open, so the attach sheet reads the
+    // answer of /me (files_send, company) and not its loading state.
+    ref
+      ..watch(filesSendProvider)
+      ..watch(companyNameProvider);
     if (repo != null) _bind(repo);
     return Scaffold(
       backgroundColor: ZinweColors.surface,

@@ -18,6 +18,7 @@ class TasksScreen extends ConsumerStatefulWidget {
   const TasksScreen({
     required this.onOpen,
     required this.ownerName,
+    this.onDayBoard,
     this.tick = const Duration(seconds: 1),
     this.undoWait = const Duration(seconds: 5),
     super.key,
@@ -27,6 +28,9 @@ class TasksScreen extends ConsumerStatefulWidget {
 
   /// The owner's first name: "only {owner} can reopen it".
   final String ownerName;
+
+  /// Opens the Day board (MB10b); null hides the button.
+  final VoidCallback? onDayBoard;
 
   /// How often undo countdowns redraw.
   final Duration tick;
@@ -127,6 +131,15 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
         backgroundColor: ZinweColors.surface,
         elevation: 0,
         title: const Text('Tasks', style: ZinweType.pageTitle),
+        actions: [
+          if (widget.onDayBoard != null)
+            IconButton(
+              key: const ValueKey('tasks-day-board'),
+              icon: const Icon(Icons.view_week_outlined),
+              tooltip: 'Day board',
+              onPressed: widget.onDayBoard,
+            ),
+        ],
       ),
       body: repo == null
           ? const ZinweLoadingState()

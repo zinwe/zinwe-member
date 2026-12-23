@@ -480,6 +480,11 @@ class _ChatThreadScreenState extends ConsumerState<ChatThreadScreen> {
   @override
   Widget build(BuildContext context) {
     final repo = ref.watch(chatRepoProvider);
+    // Kept live while the screen is open, so the attach sheet reads the
+    // answer of /me (files_send, company) and not its loading state.
+    ref
+      ..watch(filesSendProvider)
+      ..watch(companyNameProvider);
     if (repo != null) _bind(repo);
     return StreamBuilder<List<ChatSummary>>(
       stream: _chats,

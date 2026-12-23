@@ -1,8 +1,24 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Every build talks to the API (sign-in, live, updates). Debug and
          profile used to get this only from their own manifests, so
          release builds had no network (review a1a #1). -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- MB11: open_filex asks for storage and media reads. The app opens
+         only files in its own cache (through open_filex's FileProvider)
+         and picks through the system pickers, so none is needed. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        tools:node="remove"/>
+    <uses-permission
+        android:name="android.permission.READ_MEDIA_IMAGES"
+        tools:node="remove"/>
+    <uses-permission
+        android:name="android.permission.READ_MEDIA_VIDEO"
+        tools:node="remove"/>
+    <uses-permission
+        android:name="android.permission.READ_MEDIA_AUDIO"
+        tools:node="remove"/>
     <application
         android:label="${appLabel}"
         android:name="${applicationName}"
@@ -52,6 +68,11 @@
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>
+        </intent>
+        <!-- MB11: Camera on the attach sheet (image_picker) finds the
+             phone's camera app. -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE"/>
         </intent>
     </queries>
 </manifest>

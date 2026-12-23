@@ -1,11 +1,26 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_core/zinwe_core.dart';
+import 'package:zinwe_features/zinwe_features.dart';
 
 /// The signed-in member, company and this session (core §4.3).
 final memberMeProvider = FutureProvider.autoDispose<MemberMe>(
   (ref) => ref.watch(memberSessionsApiProvider).me(),
 );
+
+/// MB11: what the shared file pieces read from `GET /api/member/me/`:
+/// `files_send` (none until /me answers) and the company name for the
+/// attach sheet's Drive line. main.dart and the tests put these in the
+/// root scope.
+final List<Override> memberFileOverrides = [
+  filesSendProvider.overrideWith(
+    (ref) => ref.watch(memberMeProvider).value?.filesSend ?? FilesSend.none,
+  ),
+  companyNameProvider.overrideWith(
+    (ref) => ref.watch(memberMeProvider).value?.company.name ?? '',
+  ),
+];
 
 /// Signed-in phones and browsers (core §4.3), this phone first.
 final memberSessionsProvider = FutureProvider.autoDispose<List<MemberSession>>((
