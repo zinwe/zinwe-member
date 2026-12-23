@@ -287,6 +287,8 @@ class ZinweFileCard extends StatelessWidget {
         child: Text(actionLabel),
       );
     }
+    // The bar and the reason run under the whole card: a narrow bubble
+    // with Try again and Remove would squeeze them into a column of words.
     return Container(
       padding: const EdgeInsets.fromLTRB(10, 10, 4, 10),
       decoration: BoxDecoration(
@@ -294,66 +296,80 @@ class ZinweFileCard extends StatelessWidget {
         border: Border.all(color: ZinweColors.line),
         borderRadius: BorderRadius.circular(ZinweRadii.card),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: ZinweColors.surface2,
-              borderRadius: BorderRadius.circular(ZinweRadii.control),
-            ),
-            child: Icon(zinweFileIcon(kind), size: 20, color: ZinweColors.ink2),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: ZinweType.label.copyWith(fontWeight: FontWeight.w600),
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: ZinweColors.surface2,
+                  borderRadius: BorderRadius.circular(ZinweRadii.control),
                 ),
-                Text(
-                  subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: ZinweType.small,
+                child: Icon(
+                  zinweFileIcon(kind),
+                  size: 20,
+                  color: ZinweColors.ink2,
                 ),
-                if (progress != null) ...[
-                  const SizedBox(height: 6),
-                  Semantics(
-                    label: 'Uploading',
-                    value: '${(progress * 100).round()}%',
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 4,
-                      color: ZinweColors.accent,
-                      backgroundColor: ZinweColors.surface2,
-                      borderRadius: BorderRadius.circular(2),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ZinweType.label.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
-                ],
-                if (problem != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    problem,
-                    style: ZinweType.small.copyWith(color: ZinweColors.danger),
-                  ),
-                ],
-              ],
-            ),
+                    Text(
+                      subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: ZinweType.small,
+                    ),
+                  ],
+                ),
+              ),
+              ?trailing,
+              if (onRemove != null)
+                IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  tooltip: 'Remove',
+                  onPressed: onRemove,
+                ),
+            ],
           ),
-          ?trailing,
-          if (onRemove != null)
-            IconButton(
-              icon: const Icon(Icons.delete_outline, size: 18),
-              tooltip: 'Remove',
-              onPressed: onRemove,
+          if (progress != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(50, 6, 6, 0),
+              child: Semantics(
+                label: 'Uploading',
+                value: '${(progress * 100).round()}%',
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 4,
+                  color: ZinweColors.accent,
+                  backgroundColor: ZinweColors.surface2,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+          if (problem != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(50, 4, 6, 0),
+              child: Text(
+                problem,
+                style: ZinweType.small.copyWith(color: ZinweColors.danger),
+              ),
             ),
         ],
       ),
@@ -459,25 +475,43 @@ class ZinweVoiceNoteBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            ExcludeSemantics(
-              child: SizedBox(
-                height: 28,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < bars.length; i++)
-                      Container(
-                        width: 2.5,
-                        height: 4 + 24 * bars[i].clamp(0.0, 1.0),
-                        margin: const EdgeInsets.symmetric(horizontal: 0.75),
-                        decoration: BoxDecoration(
-                          color: (i + 0.5) / bars.length <= played
-                              ? ZinweColors.ink
-                              : ZinweColors.lineStrong,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+            // As many bars as fit: a narrow bubble drops some, evenly.
+            Flexible(
+              child: ExcludeSemantics(
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final fit = box.maxWidth.isFinite
+                        ? (box.maxWidth / 4).floor().clamp(0, bars.length)
+                        : bars.length;
+                    return SizedBox(
+                      height: 28,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < fit; i++)
+                            Container(
+                              width: 2.5,
+                              height:
+                                  4 +
+                                  24 *
+                                      bars[i * bars.length ~/ fit].clamp(
+                                        0.0,
+                                        1.0,
+                                      ),
+                              margin: const EdgeInsets.symmetric(
+                                horizontal: 0.75,
+                              ),
+                              decoration: BoxDecoration(
+                                color: (i + 0.5) / fit <= played
+                                    ? ZinweColors.ink
+                                    : ZinweColors.lineStrong,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                        ],
                       ),
-                  ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -535,6 +569,7 @@ class ZinweSecretCardBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
+    container: true,
     button: onOpen != null,
     label: 'Secret card, $title. Opens in Notes',
     excludeSemantics: true,

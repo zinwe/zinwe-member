@@ -70,6 +70,10 @@ abstract interface class ChatRepo {
   /// Queued in the outbox: shows at once with a clock.
   Future<void> send(String key, String body, {int? replyTo});
 
+  /// Queued: a Drive file already shared in the company (`/drive`), sent
+  /// as `file_ref` (member-api C5 / A2; the server attaches a copy).
+  Future<void> sendDriveFile(String key, ChatFile file, {String body = ''});
+
   /// "Not sent · Tap to retry".
   Future<void> retry(String clientRef);
   Future<void> edit(String key, int lineId, String body);
@@ -308,6 +312,7 @@ final class StoreChatRepo implements ChatRepo {
             ? ZinweLineState.seen
             : ZinweLineState.sent,
         deleted: row.deleted,
+        file: row.deleted ? null : _file(j['file']),
       );
     }
     if (row.deleted) return _deletedLine(row, self);
@@ -334,7 +339,17 @@ final class StoreChatRepo implements ChatRepo {
       deleted: row.deleted || line.deleted,
       replyAuthor: reply?.by?.name,
       replyText: reply?.body,
+      file: row.deleted || line.deleted ? null : line.file,
     );
+  }
+
+  static ChatFile? _file(Object? json) {
+    if (json is! Map) return null;
+    try {
+      return ChatFile.fromJson(json.cast<String, Object?>());
+    } on Object {
+      return null;
+    }
   }
 
   /// A deleted line is drawn from the row alone (id, time, who), never by
@@ -361,6 +376,7 @@ final class StoreChatRepo implements ChatRepo {
     state: row.state == 'failed'
         ? ZinweLineState.failed
         : ZinweLineState.sending,
+    file: _file(_json(row.fileRef ?? '{}')['file']),
   );
 
   @override
@@ -423,6 +439,26 @@ final class StoreChatRepo implements ChatRepo {
   @override
   Future<void> send(String key, String body, {int? replyTo}) =>
       outbox.sendLine(key, body, replyTo: replyTo);
+
+  @override
+  Future<void> sendDriveFile(String key, ChatFile file, {String body = ''}) =>
+      outbox.sendLine(
+        key,
+        body,
+        fileRef: file.id,
+        fileShown: {
+          'id': file.id,
+          'name': file.name,
+          'size': file.size,
+          'kind': file.kind,
+          'mime': file.mime,
+          'store': file.store,
+          'drive': {'state': file.drive?.state ?? 'ready'},
+          'duration_s': ?file.durationS,
+          'mine': true,
+          'available': true,
+        },
+      );
 
   @override
   Future<void> retry(String clientRef) async {

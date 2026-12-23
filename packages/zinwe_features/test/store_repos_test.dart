@@ -317,6 +317,61 @@ void main() {
       expect((row.lastMine, row.lastSeen), (true, true));
     });
 
+    test('MB11: a line with a file shows it; a Drive file sent by '
+        'file_ref shows at once and lands as one line', () async {
+      Map<String, Object?> fileJson(String id, String name) => {
+        'id': id,
+        'name': name,
+        'size': 2400,
+        'kind': 'pdf',
+        'mime': 'application/pdf',
+        'store': 'drive',
+        'drive': {'state': 'ready'},
+        'state': 'ready',
+        'available': true,
+      };
+      await store.putChatLine('g7', {
+        ...line(1, by: 5, body: ''),
+        'file': fileJson('f-1', 'brief.pdf'),
+      });
+      final views = StreamIterator(repo.watchThread('g7'));
+      addTearDown(views.cancel);
+      expect(await views.moveNext(), isTrue);
+      expect(views.current.single.file?.name, 'brief.pdf');
+
+      final drive = ChatFile.fromJson(fileJson('f-9', 'rate-card.pdf'));
+      server.answer = (o) {
+        final b = bodyOf(o);
+        expect(b['file_ref'], 'f-9');
+        expect(b.containsKey('file_id'), isFalse);
+        return (
+          201,
+          {
+            ...line(2, body: '${b['body']}', clientRef: '${b['client_ref']}'),
+            'file': fileJson('f-9', 'rate-card.pdf'),
+          },
+        );
+      };
+      await repo.sendDriveFile('g7', drive, body: 'This one');
+      List<ChatLineView> now;
+      do {
+        expect(await views.moveNext(), isTrue);
+        now = views.current;
+      } while (now.length < 2);
+      expect(
+        (now.last.pending, now.last.file?.name, now.last.body),
+        (true, 'rate-card.pdf', 'This one'),
+      );
+      await outbox.run();
+      do {
+        expect(await views.moveNext(), isTrue);
+        now = views.current;
+      } while (now.last.pending);
+      expect((now.last.id, now.last.file?.id), (2, 'f-9'));
+      expect(now, hasLength(2));
+      expect(server.sent('POST', '/api/member/chat/7/messages/'), hasLength(1));
+    });
+
     test('a failed line retries by its client_ref', () async {
       final ref = await outbox.sendLine('g7', 'hello');
       await store.setPendingState(ref, 'failed');

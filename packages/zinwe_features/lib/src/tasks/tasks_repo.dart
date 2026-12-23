@@ -16,6 +16,7 @@ final class NewTask {
     this.high = false,
     this.checklist = const [],
     this.note = '',
+    this.attachmentRefs = const [],
   });
 
   final String title;
@@ -29,6 +30,11 @@ final class NewTask {
   final List<String> checklist;
   final String note;
 
+  /// Drive files already shared in the company (F9 ids), attached as
+  /// copies (`attachment_refs`, v18 §3.8). A new personal task can't take
+  /// an upload from a phone (DR7), so these are the only files it gets.
+  final List<String> attachmentRefs;
+
   Map<String, Object?> toJson() => {
     'title': title.trim(),
     'who': {'me': true},
@@ -40,6 +46,7 @@ final class NewTask {
           if (s.trim().isNotEmpty) {'title': s.trim()},
       ],
     if (note.trim().isNotEmpty) 'note': note.trim(),
+    if (attachmentRefs.isNotEmpty) 'attachment_refs': attachmentRefs,
   };
 }
 
@@ -79,6 +86,21 @@ abstract interface class TasksRepo {
   /// Never queued (it needs the 5-minute window).
   Future<UndoOutcome> undo(Task task);
   Future<void> create(NewTask task);
+
+  /// T4 with a Drive file already shared in the company (a copy is
+  /// attached). Online only.
+  Future<void> attachDriveFile(Task task, String fileRef);
+
+  /// T4 DELETE: takes the member's own file off the task. Online only.
+  Future<void> detach(Task task, String fileId);
+
+  /// T1 `view=day`: the Day board (open tasks and the ones done today, each
+  /// with its `board`).
+  Future<List<Task>> dayBoard();
+
+  /// T3: moves a tile between Today and Next, after [afterId] (null =
+  /// first). The due date never changes (L37).
+  Future<void> place(Task task, String lane, {int? afterId});
 }
 
 final tasksRepoProvider = Provider<TasksRepo?>((ref) {
@@ -241,4 +263,27 @@ final class StoreTasksRepo implements TasksRepo {
 
   @override
   Future<void> create(NewTask task) => outbox.createTask(task.toJson());
+
+  @override
+  Future<void> attachDriveFile(Task task, String fileRef) async {
+    final json = await api.attachJson(task.id, fileRef: fileRef);
+    await store.putTask(json);
+  }
+
+  @override
+  Future<void> detach(Task task, String fileId) async {
+    final json = await api.detachJson(task.id, fileId);
+    await store.putTask(json);
+  }
+
+  @override
+  Future<List<Task>> dayBoard() async {
+    final page = await api.list(view: 'day');
+    return page.tasks;
+  }
+
+  @override
+  Future<void> place(Task task, String lane, {int? afterId}) async {
+    await api.place(task.id, lane, afterId: afterId);
+  }
 }

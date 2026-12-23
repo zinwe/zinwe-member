@@ -3,8 +3,12 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:zinwe_api/zinwe_api.dart';
+import 'package:zinwe_core/zinwe_core.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
+import '../files/file_views.dart';
+import '../files/files_repo.dart';
+import '../words.dart';
 import 'task_bits.dart';
 import 'tasks_repo.dart';
 
@@ -13,6 +17,11 @@ import 'tasks_repo.dart';
 /// outbox), Need help (help / can't do with a note) and Mark done (with
 /// Undo on its toast), and once done the Undo with its m:ss, or the locked
 /// line. Opening an unseen assigned task sends `seen`.
+///
+/// MB10b: "Checklist · 2 of 3 done" with who ticked each item and when,
+/// "Your turn" on the item this member may tick next (`me.can_tick`);
+/// "Attachments · N" with Open (F3–F5), Add (an upload to the company's
+/// Drive, or a Drive file already shared) and Remove on the member's own.
 class TaskOpenScreen extends ConsumerStatefulWidget {
   const TaskOpenScreen({
     required this.taskId,
@@ -39,6 +48,7 @@ class _TaskOpenScreenState extends ConsumerState<TaskOpenScreen> {
   Timer? _clock;
   TasksRepo? _repo;
   Stream<List<Task>>? _tasks;
+  Stream<List<UploadJob>>? _uploads;
   int? _self;
   bool _selfKnown = false;
   bool _seenSent = false;
@@ -62,6 +72,7 @@ class _TaskOpenScreenState extends ConsumerState<TaskOpenScreen> {
     if (identical(repo, _repo)) return;
     _repo = repo;
     _tasks = repo.watchTasks();
+    _uploads = ref.read(filesRepoProvider).watchUploads();
     unawaited(
       repo.selfId().then((id) {
         if (mounted) {
@@ -139,6 +150,166 @@ class _TaskOpenScreenState extends ConsumerState<TaskOpenScreen> {
         );
       }
     }, "Couldn't send that. Try again.");
+  }
+
+  /// Private personal tasks keep files on the PC (DR7).
+  static bool _private(Task t) =>
+      t.kind == 'personal' && t.visibility != 'owner_can_read';
+
+  Future<void> _addFile(TasksRepo repo, Task t) async {
+    final private = _private(t);
+    final choice = await showAttachSheet(
+      context,
+      ref,
+      title: 'Add to this task',
+      refused: private ? refusalText('private_task') : null,
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case AttachPicked(:final files):
+        final up = ref.read(filesRepoProvider);
+        for (final f in files) {
+          try {
+            await up.upload(
+              f,
+              target: FileTarget.task(t.id),
+              privateTask: private,
+            );
+          } on FileRefusal catch (e) {
+            if (mounted) _say(e.message);
+            return;
+          }
+        }
+      case AttachDrive(:final file):
+        await _run(
+          () => repo.attachDriveFile(t, file.id),
+          "Couldn't add that file. Try again.",
+        );
+      case AttachOther():
+        break;
+    }
+  }
+
+  String _ticker(Task t, TaskStep s) {
+    final at = s.doneAt;
+    final by = s.doneById;
+    final name = by == null
+        ? null
+        : by == _self
+        ? 'You'
+        : t.people.where((p) => p.memberId == by).firstOrNull?.name ??
+              (t.memberId == by ? t.memberName : null) ??
+              widget.ownerName;
+    if (at == null) return name ?? 'Done';
+    final now = DateTime.now();
+    final day = dayLabel(at, now);
+    final when = day == 'Today' ? clockTime(at) : '$day ${clockTime(at)}';
+    return name == null ? when : '$name · $when';
+  }
+
+  List<Widget> _checklist(TasksRepo repo, Task t, bool done) {
+    final total = t.steps.length;
+    final ticked = t.steps.where((s) => s.done).length;
+    final me = t.me;
+    return [
+      const SizedBox(height: ZinweSpacing.x4),
+      KeyedSubtree(
+        key: const ValueKey('task-checklist'),
+        child: ZinweSectionHeader('Checklist · $ticked of $total done'),
+      ),
+      const SizedBox(height: ZinweSpacing.x1),
+      for (final s in t.steps)
+        ZinweChecklistRow(
+          key: ValueKey('step-${s.id}'),
+          title: s.title,
+          done: s.done,
+          meta: s.done ? _ticker(t, s) : null,
+          yourTurn:
+              !s.done && t.inOrder && (me?.canTick.contains(s.id) ?? false),
+          onTap: done || _busy || !_mayTick(t, s)
+              ? null
+              : () => unawaited(
+                  _run(
+                    () => repo.tick(t, s, done: !s.done),
+                    "Couldn't save that step.",
+                  ),
+                ),
+        ),
+    ];
+  }
+
+  /// `me.can_tick` names what this member may tick now; with no `me` (an
+  /// older copy) every item is open, as before.
+  bool _mayTick(Task t, TaskStep s) {
+    final me = t.me;
+    if (me == null) return true;
+    if (s.done) return s.doneById == null || s.doneById == _self;
+    if (me.canTick.isEmpty && !t.inOrder) {
+      return s.ownerId == null || s.ownerId == _self;
+    }
+    return me.canTick.contains(s.id);
+  }
+
+  List<Widget> _attachments(TasksRepo repo, Task t, List<UploadJob> jobs) {
+    final count = t.attachments.length + jobs.length;
+    return [
+      const SizedBox(height: ZinweSpacing.x5),
+      Row(
+        children: [
+          Expanded(
+            child: KeyedSubtree(
+              key: const ValueKey('task-attachments'),
+              child: ZinweSectionHeader('Attachments', count: count),
+            ),
+          ),
+          TextButton.icon(
+            key: const ValueKey('task-add-file'),
+            onPressed: _busy || t.status == 'cancelled'
+                ? null
+                : () => unawaited(_addFile(repo, t)),
+            icon: const Icon(Icons.attach_file, size: 18),
+            label: const Text('Add'),
+            style: TextButton.styleFrom(
+              foregroundColor: ZinweColors.accentText,
+              minimumSize: const Size(0, ZinweSpacing.touchTarget),
+            ),
+          ),
+        ],
+      ),
+      for (final a in t.attachments)
+        Padding(
+          key: ValueKey('att-${a.file.id}'),
+          padding: const EdgeInsets.only(top: ZinweSpacing.x2),
+          child: ChatFileTile(
+            file: a.file,
+            who: a.byMemberId != null && a.byMemberId == _self
+                ? 'you'
+                : a.addedBy == 'owner'
+                ? widget.ownerName
+                : t.people
+                          .where((p) => p.memberId == a.byMemberId)
+                          .firstOrNull
+                          ?.name
+                          .split(' ')
+                          .first ??
+                      a.file.sender?.firstName,
+            onRemove: a.byMemberId != null && a.byMemberId == _self && !_busy
+                ? () => unawaited(
+                    _run(
+                      () => repo.detach(t, a.file.id),
+                      "Couldn't remove that file.",
+                    ),
+                  )
+                : null,
+          ),
+        ),
+      for (final j in jobs)
+        Padding(
+          key: ValueKey('att-up-${j.id}'),
+          padding: const EdgeInsets.only(top: ZinweSpacing.x2),
+          child: UploadJobTile(job: j),
+        ),
+    ];
   }
 
   @override
@@ -222,35 +393,23 @@ class _TaskOpenScreenState extends ConsumerState<TaskOpenScreen> {
           const SizedBox(height: ZinweSpacing.x4),
           Text(t.note, style: ZinweType.body),
         ],
-        if (t.steps.isNotEmpty) ...[
-          const SizedBox(height: ZinweSpacing.x4),
-          const ZinweSectionHeader('Checklist'),
-          for (final s in t.steps)
-            CheckboxListTile(
-              key: ValueKey('step-${s.id}'),
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              activeColor: ZinweColors.accent,
-              value: s.done,
-              title: Text(
-                s.title,
-                style: s.done
-                    ? ZinweType.body.copyWith(
-                        color: ZinweColors.muted,
-                        decoration: TextDecoration.lineThrough,
-                      )
-                    : ZinweType.body,
-              ),
-              onChanged: done || _busy
-                  ? null
-                  : (v) => unawaited(
-                      _run(
-                        () => repo.tick(t, s, done: v ?? false),
-                        "Couldn't save that step.",
-                      ),
-                    ),
-            ),
-        ],
+        if (t.steps.isNotEmpty) ..._checklist(repo, t, done),
+        StreamBuilder<List<UploadJob>>(
+          stream: _uploads,
+          builder: (context, snap) {
+            final jobs = [
+              for (final j in snap.data ?? const <UploadJob>[])
+                if (j.convKey == null &&
+                    j.target == FileTarget.task(t.id) &&
+                    j.phase != UploadPhase.sending)
+                  j,
+            ];
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _attachments(repo, t, jobs),
+            );
+          },
+        ),
         const SizedBox(height: ZinweSpacing.x6),
         if (!done)
           Row(

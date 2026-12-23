@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
 /// One row of the chat list.
@@ -54,6 +55,8 @@ final class ChatLineView {
     this.deleted = false,
     this.replyAuthor,
     this.replyText,
+    this.file,
+    this.secret,
   });
 
   /// The server id; null while in the outbox.
@@ -74,5 +77,22 @@ final class ChatLineView {
   final String? replyAuthor;
   final String? replyText;
 
+  /// The file on the line (FileJSON), or the file still on its way.
+  final ChatFile? file;
+
+  /// A Secret card on the line: its id and title only (v20 §6.1).
+  final SecretCardRef? secret;
+
   bool get pending => id == null;
+}
+
+/// A chat line's Secret card as the phone keeps it: the note id and its
+/// title, never the value (v20 §6.1; the line field is not in the contract
+/// yet, so nothing reads one from the wire).
+@immutable
+final class SecretCardRef {
+  const SecretCardRef({required this.noteId, required this.title});
+
+  final int noteId;
+  final String title;
 }

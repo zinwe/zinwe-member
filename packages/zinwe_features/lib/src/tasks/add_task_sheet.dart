@@ -1,8 +1,11 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:zinwe_api/zinwe_api.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
+import '../files/file_views.dart';
+import '../files/files_repo.dart';
 import '../words.dart';
 import 'tasks_repo.dart';
 
@@ -41,6 +44,16 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
   TimeOfDay? _time;
   bool _high = false;
   bool _saving = false;
+
+  /// Files already in Google Drive, added by `file_ref` (MB11). A new
+  /// personal task can't take files picked on the phone (DR7).
+  final List<ChatFile> _files = [];
+
+  Future<void> _addDrive() async {
+    final f = await showDriveSearch(context);
+    if (f == null || !mounted || _files.any((e) => e.id == f.id)) return;
+    setState(() => _files.add(f));
+  }
 
   @override
   void initState() {
@@ -128,6 +141,7 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
           high: _high,
           checklist: [for (final s in _steps) s.text],
           note: _note.text,
+          attachmentRefs: [for (final f in _files) f.id],
         ),
       );
       if (mounted) Navigator.of(context).pop(true);
@@ -299,6 +313,27 @@ class _AddTaskSheetState extends State<AddTaskSheet> {
             decoration: const InputDecoration(
               hintText: 'Anything to remember',
               border: OutlineInputBorder(),
+            ),
+          ),
+          _label('Files'),
+          for (final f in _files)
+            Padding(
+              key: ValueKey('add-file-${f.id}'),
+              padding: const EdgeInsets.only(bottom: ZinweSpacing.x2),
+              child: ZinweFileCard(
+                name: f.name,
+                kind: f.kind,
+                subtitle: '${fileSize(f.size)} · on Google Drive',
+                onRemove: () => setState(() => _files.remove(f)),
+              ),
+            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey('add-drive'),
+              icon: const Icon(Icons.add_to_drive_outlined, size: 18),
+              label: const Text('Add from Google Drive'),
+              onPressed: _saving ? null : () => unawaited(_addDrive()),
             ),
           ),
           const SizedBox(height: ZinweSpacing.x2),

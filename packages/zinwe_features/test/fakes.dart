@@ -1,9 +1,12 @@
+// ignore_for_file: close_sinks
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:material_ui/material_ui.dart';
 import 'package:zinwe_api/zinwe_api.dart';
+import 'package:zinwe_core/zinwe_core.dart' show UploadJob;
 import 'package:zinwe_features/zinwe_features.dart';
 import 'package:zinwe_ui/zinwe_ui.dart';
 
@@ -86,6 +89,17 @@ final class FakeChatRepo implements ChatRepo {
   @override
   Future<void> send(String key, String body, {int? replyTo}) async {
     calls.add('send $key "$body" reply:$replyTo');
+    final e = sendError;
+    if (e != null) throw e;
+  }
+
+  @override
+  Future<void> sendDriveFile(
+    String key,
+    ChatFile file, {
+    String body = '',
+  }) async {
+    calls.add('drive $key ${file.id} "$body"');
     final e = sendError;
     if (e != null) throw e;
   }
@@ -211,7 +225,221 @@ final class FakeTasksRepo implements TasksRepo {
 
   @override
   Future<void> create(NewTask task) async => created.add(task);
+
+  @override
+  Future<void> attachDriveFile(Task task, String fileRef) async =>
+      calls.add('attach ${task.id} $fileRef');
+
+  @override
+  Future<void> detach(Task task, String fileId) async =>
+      calls.add('detach ${task.id} $fileId');
+
+  /// What [dayBoard] answers; [tasks] when null.
+  List<Task>? board;
+
+  @override
+  Future<List<Task>> dayBoard() async {
+    calls.add('day');
+    return board ?? tasks;
+  }
+
+  @override
+  Future<void> place(Task task, String lane, {int? afterId}) async =>
+      calls.add('place ${task.id} $lane after:$afterId');
 }
+
+/// Files for the screens: uploads, Drive search, fetch and open, previews.
+final class FakeFilesRepo implements FilesRepo {
+  FakeFilesRepo({this.hits = const [], this.online});
+
+  List<FileSearchHit> hits;
+  bool? online;
+  final List<String> calls = [];
+  final StreamController<List<UploadJob>> jobs =
+      StreamController<List<UploadJob>>.broadcast();
+  List<UploadJob> held = const [];
+
+  /// When set, [upload] / [fetch] throw it.
+  FileRefusal? refuseUpload;
+  FileRefusal? refuseFetch;
+  final Map<String, LinkPreview> previews = {};
+
+  @override
+  Future<FilesInfo> info() async => const FilesInfo(allowed: true);
+
+  @override
+  Stream<List<UploadJob>> watchUploads() async* {
+    yield held;
+    yield* jobs.stream;
+  }
+
+  @override
+  Future<void> upload(
+    PickedFile file, {
+    required FileTarget target,
+    String? convKey,
+    String body = '',
+    bool privateTask = false,
+  }) async {
+    calls.add(
+      'upload ${file.name} ${jsonEncode(target.toJson())} $convKey'
+      '${privateTask ? ' private' : ''}',
+    );
+    final e = refuseUpload;
+    if (e != null) throw e;
+  }
+
+  @override
+  Future<void> retryUpload(String jobId) async => calls.add('retry $jobId');
+
+  @override
+  Future<void> cancelUpload(String jobId) async => calls.add('cancel $jobId');
+
+  @override
+  Future<List<FileSearchHit>> search(String q, {String? kind}) async {
+    calls.add('search "$q"');
+    return [
+      for (final h in hits)
+        if (h.file.name.toLowerCase().contains(q.toLowerCase().trim())) h,
+    ];
+  }
+
+  @override
+  Future<String> fetch(
+    ChatFile file, {
+    void Function(double)? onProgress,
+  }) async {
+    calls.add('fetch ${file.id}');
+    final e = refuseFetch;
+    if (e != null) throw e;
+    return '/cache/opened/${file.id}-${file.name}';
+  }
+
+  @override
+  Future<void> openLocal(String path, {String mime = ''}) async =>
+      calls.add('open $path');
+
+  @override
+  Future<bool?> holderOnline(ChatFile file) async {
+    calls.add('online ${file.id}');
+    return online;
+  }
+
+  @override
+  Future<LinkPreview?> preview(String url) async => previews[url];
+}
+
+final class FakePicking implements FilePicking {
+  List<PickedFile> next = const [
+    PickedFile(path: '/tmp/site.jpg', name: 'site.jpg', size: 2400000),
+  ];
+  final List<String> calls = [];
+
+  @override
+  Future<List<PickedFile>> camera() async {
+    calls.add('camera');
+    return next;
+  }
+
+  @override
+  Future<List<PickedFile>> gallery() async {
+    calls.add('gallery');
+    return next;
+  }
+
+  @override
+  Future<List<PickedFile>> files() async {
+    calls.add('files');
+    return next;
+  }
+}
+
+/// A voice player that records what it was asked.
+final class FakeVoice implements VoiceAudio {
+  final List<String> calls = [];
+  final StreamController<Duration> pos = StreamController.broadcast();
+  final StreamController<bool> on = StreamController.broadcast();
+  final StreamController<void> end = StreamController.broadcast();
+  bool failLoad = false;
+
+  @override
+  Future<Duration?> load(String path) async {
+    calls.add('load $path');
+    if (failLoad) throw StateError('codec');
+    return const Duration(seconds: 31);
+  }
+
+  @override
+  Future<void> play() async {
+    calls.add('play');
+    on.add(true);
+  }
+
+  @override
+  Future<void> pause() async {
+    calls.add('pause');
+    on.add(false);
+  }
+
+  @override
+  Future<void> seek(Duration to) async => calls.add('seek $to');
+
+  @override
+  Future<void> setSpeed(double speed) async => calls.add('speed $speed');
+
+  @override
+  Stream<Duration> get position => pos.stream;
+
+  @override
+  Stream<bool> get playing => on.stream;
+
+  @override
+  Stream<void> get completed => end.stream;
+
+  @override
+  Future<void> dispose() async => calls.add('dispose');
+}
+
+ChatFile chatFile(
+  String id, {
+  String name = 'lumen-hero-v3.png',
+  int size = 2400000,
+  String kind = 'image',
+  String store = 'drive',
+  String drive = 'ready',
+  bool available = true,
+  bool mine = false,
+  num? durationS,
+  String sender = 'Asha Rao',
+}) => ChatFile.fromJson({
+  'id': id,
+  'name': name,
+  'size': size,
+  'kind': kind,
+  'mime': '',
+  'store': store,
+  'drive': {'state': drive},
+  'state': 'ready',
+  'available': available,
+  'mine': mine,
+  'duration_s': ?durationS,
+  'sender': {'kind': 'member', 'name': sender},
+});
+
+/// Overrides for the file pieces.
+List<Override> fileOverrides(
+  FakeFilesRepo files, {
+  FakePicking? picking,
+  FakeVoice? voice,
+  FilesSend send = FilesSend.drive,
+  String company = 'Kitecrest',
+}) => [
+  filesRepoProvider.overrideWithValue(files),
+  filesSendProvider.overrideWithValue(send),
+  companyNameProvider.overrideWithValue(company),
+  filePickingProvider.overrideWithValue(picking ?? FakePicking()),
+  if (voice != null) voiceAudioProvider.overrideWithValue(() => voice),
+];
 
 Task task(
   int id, {
@@ -226,6 +454,10 @@ Task task(
   String kind = 'personal',
   String? visibility,
   List<Map<String, Object?>> people = const [],
+  bool inOrder = false,
+  Map<String, Object?>? me,
+  Map<String, Object?>? board,
+  List<Map<String, Object?>> attachments = const [],
 }) => Task.fromJson({
   'id': id,
   'rev': 1,
@@ -240,9 +472,30 @@ Task task(
   'my_undo': ?undo,
   'steps': steps,
   'due': ?due,
+  'in_order': inOrder,
+  'me': ?me,
+  'board': ?board,
+  'attachments': attachments,
 });
 
-Widget host(Widget child, List<Override> overrides) => ProviderScope(
-  overrides: overrides,
+/// [files] (and the rest of [fileOverrides]) are always there: the chat
+/// and task screens read the file pieces.
+Widget host(
+  Widget child,
+  List<Override> overrides, {
+  FakeFilesRepo? files,
+  FakePicking? picking,
+  FakeVoice? voice,
+  FilesSend send = FilesSend.drive,
+}) => ProviderScope(
+  overrides: [
+    ...overrides,
+    ...fileOverrides(
+      files ?? FakeFilesRepo(),
+      picking: picking,
+      voice: voice,
+      send: send,
+    ),
+  ],
   child: MaterialApp(theme: ZinweTheme.light(), home: child),
 );
