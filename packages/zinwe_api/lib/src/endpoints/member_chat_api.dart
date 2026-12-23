@@ -89,18 +89,22 @@ final class MemberChatApi {
     return _checked(res.data, ChatLine.fromJson);
   }
 
-  /// C5: sends a line. [fileId] must be the member's own registration.
+  /// C5: sends a line. [fileId] must be the member's own registration;
+  /// [fileRef] (v18 §3.8) reuses a ready Drive file the member may open (the
+  /// server attaches a copy). Never both.
   Future<ChatLine> send(
     int id, {
     required String body,
     int? replyTo,
     String? fileId,
+    String? fileRef,
     String? clientRef,
   }) async => parseObject(
     await sendJson(id, {
       'body': body,
       'reply_to': ?replyTo,
       'file_id': ?fileId,
+      'file_ref': ?fileRef,
       'client_ref': ?clientRef,
     }),
     ChatLine.fromJson,
@@ -182,12 +186,14 @@ final class MemberChatApi {
   Future<AdminMessage> sendToOwner({
     required String body,
     String? fileId,
+    String? fileRef,
     int? aboutTask,
     String? clientRef,
   }) async => parseObject(
     await sendToOwnerJson({
       'body': body,
       'file_id': ?fileId,
+      'file_ref': ?fileRef,
       'about_task': ?aboutTask,
       'client_ref': ?clientRef,
     }),
@@ -208,13 +214,97 @@ final class MemberChatApi {
     return parseObject(res.data, (json) => readInt(json, 'marked'));
   }
 
-  // --- F1, F3–F7 files --------------------------------------------------------
+  // --- F1–F9 files -------------------------------------------------------------
 
-  /// F1: may this member send files, and how big.
+  /// F1: may this member send files, how big, and the company's Drive rules.
   Future<FilesInfo> filesInfo() async {
     final res = await _http.get(_files);
     return parseObject(res.data, FilesInfo.fromJson);
   }
+
+  /// F2 (v18 §3.6): registers a file this phone will send to the company's
+  /// Drive. A phone keeps no file, so it sends no `local_ref`; the answer's
+  /// [RegisteredFile.upload] is the session for the bytes. 403
+  /// `files_need_pc` (with `reason`) when the file can't go to Drive; 400
+  /// `store_choice_required` never happens for a phone (`ask` → Drive).
+  Future<RegisteredFile> registerFile({
+    required String name,
+    required int size,
+    required FileTarget target,
+    String mime = '',
+    String? thumbB64,
+    int? width,
+    int? height,
+    num? durationS,
+    bool voiceNote = false,
+  }) async {
+    final res = await _http.post(
+      _files,
+      body: {
+        'name': name,
+        'size': size,
+        'mime': mime,
+        'target': target.toJson(),
+        'thumb_b64': ?thumbB64,
+        'width': ?width,
+        'height': ?height,
+        'duration_s': ?durationS,
+        if (voiceNote) 'voice_note': true,
+      },
+    );
+    return parseObject(res.data, readRegisteredFile);
+  }
+
+  /// F8 `drive/session/`: a new upload session for a file this member
+  /// registered (an hour each, at most 5 per file: 409 `too_many_tries`).
+  Future<FileUpload> driveSession(String fileId) async {
+    final res = await _http.post('${_one(fileId)}drive/session/');
+    return parseObject(res.data, FileUpload.fromJson);
+  }
+
+  /// F8 `drive/done/`: the bytes are in Drive; the server checks the file
+  /// and answers it `ready`. 400 `drive_file_mismatch` when it doesn't match.
+  Future<ChatFile> driveDone(String fileId, String driveFileId) async {
+    final res = await _http.post(
+      '${_one(fileId)}drive/done/',
+      body: {'drive_file_id': driveFileId},
+    );
+    return parseObject(res.data, ChatFile.fromJson);
+  }
+
+  /// F8 `drive/failed/`: [reason] `network`, `quota`, `cancelled`, `other`.
+  Future<ChatFile> driveFailed(String fileId, String reason) async {
+    final res = await _http.post(
+      '${_one(fileId)}drive/failed/',
+      body: {'reason': reason},
+    );
+    return parseObject(res.data, ChatFile.fromJson);
+  }
+
+  /// F9 (v18 §3.8): ready Drive files this member may open, one row per
+  /// Drive file; an empty [q] lists the newest. [limit] at most 50.
+  Future<List<FileSearchHit>> searchFiles({
+    String q = '',
+    String? kind,
+    int? limit,
+  }) async {
+    final res = await _http.get(
+      '${_files}search/',
+      query: {'q': q, 'kind': ?kind, 'limit': ?limit},
+    );
+    final data = res.data;
+    final results = data is Map<String, Object?> ? data['results'] : null;
+    return parseList(results ?? const <Object?>[], FileSearchHit.fromJson);
+  }
+
+  /// C43 link preview: 200 = a card. Any refusal throws ([HttpStatusError]
+  /// 400/404/410/422 = no card, cacheable; 429/5xx = ask later).
+  Future<LinkPreview> linkPreview(String url) async {
+    final res = await _http.get('/api/chat/preview/', query: {'url': url});
+    return parseObject(res.data, LinkPreview.fromJson);
+  }
+
+  String _one(String fileId) => '$_files${Uri.encodeComponent(fileId)}/';
 
   /// F3: one file the member may see.
   Future<ChatFile> file(String fileId) async {
@@ -247,6 +337,17 @@ final class MemberChatApi {
   Future<List<ChatFile>> sharedFiles() async {
     final res = await _http.get('${_files}shared/');
     return parseList(res.data, ChatFile.fromJson);
+  }
+
+  /// Reads an F2 answer: FileJSON plus an optional `upload`.
+  static RegisteredFile readRegisteredFile(Map<String, Object?> json) {
+    final upload = json['upload'];
+    return RegisteredFile(
+      file: ChatFile.fromJson(json),
+      upload: upload is Map<String, Object?>
+          ? FileUpload.fromJson(upload)
+          : null,
+    );
   }
 
   /// The JSON list as sent, after checking every item parses.

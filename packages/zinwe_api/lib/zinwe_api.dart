@@ -10,6 +10,9 @@ export 'src/client/interceptors.dart'
     show Sleep, TokenReader, ZinweRequestExtra;
 export 'src/client/retry_policy.dart';
 export 'src/client/zinwe_http.dart';
+export 'src/drive/drive_rules.dart';
+export 'src/drive/file_download.dart';
+export 'src/drive/resumable_upload.dart';
 export 'src/endpoints/app_version_api.dart';
 export 'src/endpoints/live_api.dart';
 export 'src/endpoints/member_auth_api.dart';

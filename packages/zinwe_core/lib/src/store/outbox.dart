@@ -164,12 +164,23 @@ final class Outbox {
 
   /// Queues a chat line and shows it as a bubble with a clock at once.
   /// Returns its `client_ref`.
+  ///
+  /// A file goes with [fileId] (a ready upload this member registered) or
+  /// [fileRef] (a file already shared in the company: the server copies
+  /// it, member-api C5 / A2). [fileShown] is the FileJSON the waiting bubble
+  /// draws until the line lands; it is kept in the pending line only.
   Future<String> sendLine(
     String convKey,
     String body, {
     int? replyTo,
     String via = '',
+    String? fileId,
+    String? fileRef,
+    Map<String, Object?>? fileShown,
   }) async {
+    if (fileId != null && fileRef != null) {
+      throw ArgumentError('A line carries a file id or a file ref, not both');
+    }
     final ref = uuidV4(_random);
     final now = _nowMs();
     await store.transaction(() async {
@@ -180,6 +191,15 @@ final class Outbox {
           body: Value(body),
           replyTo: Value(replyTo),
           via: Value(via),
+          fileRef: Value(
+            fileId == null && fileRef == null
+                ? null
+                : jsonEncode({
+                    'file_id': ?fileId,
+                    'file_ref': ?fileRef,
+                    'file': ?fileShown,
+                  }),
+          ),
           createdAt: now * 1000,
         ),
       );
@@ -193,6 +213,8 @@ final class Outbox {
           'reply_to': ?replyTo,
           'client_ref': ref,
           if (via.isNotEmpty) 'via': via,
+          'file_id': ?fileId,
+          'file_ref': ?fileRef,
         },
         idempotency: ref,
       );
@@ -726,6 +748,7 @@ final class Outbox {
             : me != null && _byMe(line['by'], me);
         if (!mine || at < since) continue;
         if ('${line['body'] ?? ''}'.trim() != body) continue;
+        if (!_sameFile(payload, line['file'])) continue;
         if (id > bestId) {
           best = line;
           bestId = id;
@@ -746,6 +769,18 @@ final class Outbox {
       if (id != null) await store.raiseOutboxFloor(row.target, id);
       if (ref != null) await store.removePendingLine(ref);
     });
+    return true;
+  }
+
+  /// A line sent with a file only matches a line holding that file: two
+  /// photos sent with no words must not be taken for each other.
+  static bool _sameFile(Map<String, Object?> payload, Object? file) {
+    final id = payload['file_id'];
+    final copied = payload['file_ref'];
+    if (id == null && copied == null) return file == null;
+    if (file is! Map) return false;
+    if (id != null) return file['id'] == id;
+    // A Drive ref is copied into a new row: its name is what is left.
     return true;
   }
 

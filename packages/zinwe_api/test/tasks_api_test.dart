@@ -314,7 +314,7 @@ void main() {
         ..adapter.reply(200, taskJson());
       final api = TasksApi(h.http);
       await expectLater(
-        api.attach(812, 'f-1'),
+        api.attach(812, fileId: 'f-1'),
         throwsA(
           isA<HttpStatusError>().having((e) => e.code, 'code', 'files_need_pc'),
         ),

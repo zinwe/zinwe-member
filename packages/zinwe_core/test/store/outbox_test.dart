@@ -77,6 +77,39 @@ void main() {
     expect((await store.lines('g7')).single.body, 'Reached the site');
   });
 
+  test('MB11: a line with a file sends file_id or file_ref and the waiting '
+      'bubble keeps the file to draw', () async {
+    final adapter = GateAdapter(echoLine);
+    final outbox = outboxOver(adapter);
+    final ref = await outbox.sendLine(
+      'g7',
+      '',
+      fileId: 'f-1',
+      fileShown: {'id': 'f-1', 'name': 'site.jpg'},
+    );
+    await outbox.sendLine('admin', 'From Drive', fileRef: 'f-9');
+    final pending = (await store.pendingLines('g7')).single;
+    expect(pending.clientRef, ref);
+    expect(jsonDecode(pending.fileRef!), {
+      'file_id': 'f-1',
+      'file': {'id': 'f-1', 'name': 'site.jpg'},
+    });
+    await outbox.run();
+    expect(
+      bodyOf(adapter.sent('POST', '/api/member/chat/7/messages/').single),
+      {'body': '', 'client_ref': ref, 'file_id': 'f-1'},
+    );
+    final toOwner = bodyOf(
+      adapter.sent('POST', '/api/member/admin-chat/').single,
+    );
+    expect(toOwner['file_ref'], 'f-9');
+    expect(toOwner.containsKey('file_id'), isFalse);
+    expect(
+      () => outbox.sendLine('g7', '', fileId: 'a', fileRef: 'b'),
+      throwsArgumentError,
+    );
+  });
+
   test('lines keep their order inside one chat; another chat is not held '
       'up', () async {
     var down = true;

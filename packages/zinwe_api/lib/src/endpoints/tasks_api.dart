@@ -72,6 +72,7 @@ final class TasksApi {
     String? priority,
     List<Map<String, Object?>>? checklist,
     List<String>? attachmentIds,
+    List<String>? attachmentRefs,
     String? mode,
     bool? inOrder,
     String? repeat,
@@ -88,6 +89,7 @@ final class TasksApi {
       'priority': ?priority,
       'checklist': ?checklist,
       'attachment_ids': ?attachmentIds,
+      'attachment_refs': ?attachmentRefs,
       'mode': ?mode,
       'in_order': ?inOrder,
       'repeat': ?repeat,
@@ -174,23 +176,43 @@ final class TasksApi {
     return parseObject(res.data, TaskPlacement.fromJson);
   }
 
-  /// T4 `POST /api/tasks/<id>/attachments/`. A member session gets 403
-  /// `files_need_pc` until Drive (R4).
-  Future<Task> attach(int id, String fileId) async {
+  /// T4 `POST /api/tasks/<id>/attachments/`: [fileId], a registration of
+  /// the caller's that is `ready` in Drive (a phone), or [fileRef] (v18
+  /// §3.8, a Drive file the caller may already open; a copy is attached).
+  /// Without Drive a member session gets 403 `files_need_pc` (R4).
+  Future<Task> attach(int id, {String? fileId, String? fileRef}) async =>
+      parseObject(
+        await attachJson(id, fileId: fileId, fileRef: fileRef),
+        Task.fromJson,
+      );
+
+  /// T4 POST as the server's Task JSON (the offline store keeps it).
+  Future<Map<String, Object?>> attachJson(
+    int id, {
+    String? fileId,
+    String? fileRef,
+  }) async {
+    if ((fileId == null) == (fileRef == null)) {
+      throw ArgumentError('Send fileId or fileRef, not both.');
+    }
     final res = await _http.post(
       '${_one(id)}attachments/',
-      body: {'file_id': fileId},
+      body: {'file_id': ?fileId, 'file_ref': ?fileRef},
     );
-    return parseObject(res.data, Task.fromJson);
+    return _taskJson(res.data);
   }
 
   /// T4 `DELETE /api/tasks/<id>/attachments/<file_id>/`: members may remove
   /// files they added.
-  Future<Task> detach(int id, String fileId) async {
+  Future<Task> detach(int id, String fileId) async =>
+      parseObject(await detachJson(id, fileId), Task.fromJson);
+
+  /// T4 DELETE as the server's Task JSON.
+  Future<Map<String, Object?>> detachJson(int id, String fileId) async {
     final res = await _http.delete(
       '${_one(id)}attachments/${Uri.encodeComponent(fileId)}/',
     );
-    return parseObject(res.data, Task.fromJson);
+    return _taskJson(res.data);
   }
 
   /// T5 `GET /api/tasks/<id>/chat/`, oldest first, after line [after].
