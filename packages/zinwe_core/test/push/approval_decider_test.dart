@@ -117,9 +117,68 @@ void main() {
       'action': 'decline',
       'title': 'Emily Carter asks for a break',
       'link': '/activity?member=34',
+      'approvalType': 'break',
+      'locked': false,
     })!;
     expect((t.app, t.workLogId, t.approve), (AppKind.business, 981, false));
+    expect((t.type, t.locked), ('break', false));
     expect(ApprovalTap.fromMap(null), isNull);
     expect(ApprovalTap.fromMap({'tag': 'x'}), isNull);
+  });
+
+  test('a tap with no plain "locked: false" counts as locked (fail '
+      'closed)', () {
+    for (final locked in [null, true, 'false', 0]) {
+      final t = ApprovalTap.fromMap({
+        'tag': 'approval-981',
+        'workLogId': 981,
+        'action': 'approve',
+        'locked': ?locked,
+      })!;
+      expect(t.locked, isTrue, reason: '$locked');
+    }
+  });
+
+  test('tapped on a locked phone (Android 7–11 ignore '
+      'setAuthenticationRequired): nothing is sent; the ask is drawn again '
+      'with its buttons and "Unlock your phone to answer" (a1c #12)', () async {
+    final (d, adapter, bridge) = decider();
+    final locked = ApprovalTap.fromMap({
+      'app': 'zinwe_business',
+      'tag': 'approval-981',
+      'workLogId': 981,
+      'action': 'approve',
+      'title': 'Emily Carter asks for a break',
+      'link': '/activity?member=34',
+      'approvalType': 'break',
+      'locked': true,
+    })!;
+    expect(await d.answer(locked), ApprovalResult.locked);
+    expect(adapter.requests, isEmpty, reason: 'the owner token is never used');
+    final n = bridge.shown.single;
+    expect(
+      (n.tag, n.title, n.body),
+      (
+        'approval-981',
+        'Emily Carter asks for a break',
+        'Unlock your phone to answer.',
+      ),
+    );
+    expect(n.toMap()['workLogId'], 981, reason: 'answerable once unlocked');
+    expect(n.toMap()['approvalType'], 'break');
+  });
+
+  test('locked, with no type known: drawn again without buttons', () async {
+    final (d, adapter, bridge) = decider();
+    final locked = ApprovalTap.fromMap({
+      'tag': 'approval-981',
+      'workLogId': 981,
+      'action': 'decline',
+      'locked': true,
+    })!;
+    expect(await d.answer(locked), ApprovalResult.locked);
+    expect(adapter.requests, isEmpty);
+    expect(bridge.shown.single.toMap().containsKey('workLogId'), isFalse);
+    expect(bridge.shown.single.title, 'New request');
   });
 }

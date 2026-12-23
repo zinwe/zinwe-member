@@ -114,7 +114,15 @@ final class ApprovalAsk {
   final int workLogId;
   final List<String> actions;
 
-  /// Approve / Decline buttons are drawn only when both are offered.
+  /// The ask types that take Approve / Decline (core §5.5). `leave` is
+  /// reserved and must never post its id to the WorkLog decision route
+  /// (a1c #15), even if a server sent it with actions.
+  static const Set<String> answerableTypes = {'break', 'logout'};
+
+  /// Approve / Decline buttons are drawn only for a break or log-out ask
+  /// that offers both.
   bool get answerable =>
-      actions.contains('approve') && actions.contains('decline');
+      answerableTypes.contains(type) &&
+      actions.contains('approve') &&
+      actions.contains('decline');
 }

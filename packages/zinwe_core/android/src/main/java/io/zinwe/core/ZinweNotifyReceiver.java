@@ -1,5 +1,6 @@
 package io.zinwe.core;
 
+import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -18,8 +19,10 @@ import io.flutter.plugin.common.MethodChannel;
 import io.flutter.view.FlutterCallbackInformation;
 
 /**
- * An Approve / Decline tap (core section 5.5). Android only delivers it
- * after the phone was unlocked (setAuthenticationRequired). Runs the Dart
+ * An Approve / Decline tap (core section 5.5). Android 12+ only delivers it
+ * after the phone was unlocked (setAuthenticationRequired); older phones
+ * deliver it locked, so the tap carries "locked" and Dart refuses to send
+ * then. Runs the Dart
  * {@code zinweNotifyDispatcher} in a headless engine, hands it the tap and
  * finishes when it says done, or after {@link #LIMIT_MS}.
  */
@@ -40,9 +43,20 @@ public final class ZinweNotifyReceiver extends BroadcastReceiver {
         tap.put("action", intent.getStringExtra("action"));
         tap.put("title", intent.getStringExtra("title"));
         tap.put("link", intent.getStringExtra("link"));
+        tap.put("approvalType", intent.getStringExtra("approvalType"));
+        // Android 7-11 ignore setAuthenticationRequired: on a locked phone the
+        // tap still arrives here. The Dart side then never sends the answer;
+        // it redraws the ask with "Unlock your phone to answer" (a1c #12).
+        tap.put("locked", isLocked(app));
         PendingResult pending = goAsync();
         Handler main = new Handler(Looper.getMainLooper());
         main.post(() -> run(app, handle, tap, pending, main));
+    }
+
+    /** True while the keyguard is up on a phone with a secure lock. */
+    static boolean isLocked(Context c) {
+        KeyguardManager km = (KeyguardManager) c.getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && km.isDeviceLocked();
     }
 
     private static void run(

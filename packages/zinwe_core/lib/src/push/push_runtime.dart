@@ -17,6 +17,7 @@ import 'notify_bridge.dart';
 import 'push_background.dart';
 import 'push_channels.dart';
 import 'push_data.dart';
+import 'push_guard.dart';
 import 'push_link.dart';
 import 'push_messaging.dart';
 
@@ -198,9 +199,66 @@ class PushRuntime extends Notifier<PushStatus> {
       if (signedOut) {
         await _forget();
       } else if (_available && _allowed) {
+        // A clean-up the last sign-out left goes first: its FCM delete must
+        // not hit the token about to be registered for this person.
+        if (token == null) await _cleanUp();
         await _register(token);
       }
     });
+  }
+
+  PushAudience get _audience => PushAudience(
+    app: _app,
+    tokens: ref.read(tokenStoreProvider),
+    store: ref.read(keyValueStoreProvider),
+  );
+
+  PushCleanup get _cleanup =>
+      PushCleanup(ref.read(keyValueStoreProvider), _app);
+
+  /// Finishes what a sign-out left (a1c #14): the server part with the old
+  /// session's token (a 401 means it is gone already), then the FCM token.
+  /// What still fails is kept for the next start or resume.
+  Future<void> _cleanUp() async {
+    final PendingCleanup? p;
+    try {
+      p = await _cleanup.pending();
+    } on Object catch (e) {
+      debugPrintType(e);
+      return;
+    }
+    if (p == null || !ref.mounted) return;
+    var server = p.server;
+    var fcm = p.fcm;
+    final token = p.token;
+    if (server && token != null) {
+      try {
+        await ref.read(cleanupSignOutProvider)(token);
+        server = false;
+      } on UnauthorizedError {
+        server = false;
+      } on Object catch (e) {
+        debugPrintType(e);
+      }
+    }
+    if (!ref.mounted) return;
+    if (fcm) {
+      if (!_available) {
+        fcm = false;
+      } else {
+        try {
+          await ref.read(pushMessagingProvider).deleteToken();
+          fcm = false;
+        } on Object catch (e) {
+          debugPrintType(e);
+        }
+      }
+    }
+    try {
+      await _cleanup.save(server: server, fcm: fcm);
+    } on Object catch (e) {
+      debugPrintType(e);
+    }
   }
 
   Future<void> _register(String? fresh) async {
@@ -228,6 +286,15 @@ class PushRuntime extends Notifier<PushStatus> {
           );
       _sentToken = token;
       if (!ref.mounted) return;
+      // The row now belongs to this person (core C20): whatever an earlier
+      // sign-out left on it no longer reaches anyone.
+      try {
+        await _cleanup.clear();
+      } on Object catch (e) {
+        debugPrintType(e);
+      }
+      unawaited(_rememberSubject());
+      if (!ref.mounted) return;
       if (state != PushStatus.denied) {
         state = (reg.settings?.enabled ?? true)
             ? PushStatus.registered
@@ -241,22 +308,33 @@ class PushRuntime extends Notifier<PushStatus> {
     }
   }
 
+  /// Keeps the subject this install is registered for, so a data-only push
+  /// for anyone else is drawn hidden (a1c #13).
+  Future<void> _rememberSubject() async {
+    try {
+      final subject = await ref.read(pushSubjectReaderProvider)();
+      if (subject != null && ref.mounted) await _audience.remember(subject);
+    } on Object catch (e) {
+      debugPrintType(e);
+    }
+  }
+
   Future<void> _forget() async {
-    final had = _sentToken != null || _asked;
     _sentToken = null;
     _asked = false;
     if (ref.mounted && state != PushStatus.unavailable) {
       state = PushStatus.idle;
     }
-    if (!had || !_available) return;
-    // The server row went with the session (member logout) or with the
-    // DELETE the sign-out sent (Business, L54). A new token for whoever
-    // signs in next.
     try {
-      await ref.read(pushMessagingProvider).deleteToken();
+      await _audience.forget();
     } on Object catch (e) {
       debugPrintType(e);
     }
+    // The server row went with the session (member logout) or with the
+    // DELETE the sign-out sent (Business, L54); a part that failed was
+    // written down at sign-out and is sent again here, on every start and
+    // resume while signed out. A new FCM token for whoever signs in next.
+    await _cleanUp();
   }
 
   void _onForeground(PushData data) {
@@ -270,6 +348,7 @@ class PushRuntime extends Notifier<PushStatus> {
         showDataOnly(
           data,
           ref.read(notifyBridgeProvider),
+          audience: _audience,
         ).catchError(debugPrintType),
       );
     }
@@ -309,10 +388,21 @@ class _PushHostState extends ConsumerState<PushHost> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _deliver());
   }
 
+  /// Hands the waiting target over only once the gates let the person in
+  /// (a1c #3): signed in, no update required and, for members, the notice
+  /// checked and accepted. Until then the target waits; a sign-out drops
+  /// it (the next person must not land on the last one's chat).
   void _deliver() {
-    if (!mounted) return;
-    final target = ref.read(pushOpenProvider.notifier).take();
-    if (target != null) widget.onOpen(target);
+    if (!mounted || ref.read(pushOpenProvider) == null) return;
+    switch (pushGate(ref)) {
+      case PushGate.closed:
+        ref.read(pushOpenProvider.notifier).take();
+      case PushGate.waiting:
+        return;
+      case PushGate.open:
+        final target = ref.read(pushOpenProvider.notifier).take();
+        if (target != null) widget.onOpen(target);
+    }
   }
 
   @override
@@ -321,15 +411,52 @@ class _PushHostState extends ConsumerState<PushHost> {
     super.dispose();
   }
 
+  void _later() =>
+      WidgetsBinding.instance.addPostFrameCallback((_) => _deliver());
+
   @override
   Widget build(BuildContext context) {
     ref
       ..watch(pushRuntimeProvider)
       ..listen(pushOpenProvider, (_, next) {
-        if (next != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) => _deliver());
-        }
-      });
+        if (next != null) _later();
+      })
+      // A target that waited for a gate goes once the gate opens.
+      ..listen(sessionControllerProvider, (_, _) => _later())
+      ..listen(versionGateProvider, (_, _) => _later());
+    if (ref.read(appEnvironmentProvider).kind == AppKind.member) {
+      ref.listen(consentGateProvider, (_, _) => _later());
+    }
     return widget.child;
   }
+}
+
+/// Whether a tapped notification's screen may open now.
+enum PushGate {
+  /// Signed in, nothing in the way.
+  open,
+
+  /// The session is loading, the notice check has not answered, the notice
+  /// waits for "I agree", or an update is required: keep the target.
+  waiting,
+
+  /// Signed out: drop the target.
+  closed,
+}
+
+/// Where the gates stand for a tapped notification (§3.2 on top of the
+/// router's own redirect, core §4.5, §6).
+PushGate pushGate(WidgetRef ref) {
+  final session = ref.read(sessionControllerProvider);
+  final value = session.value;
+  if (value is SessionSignedOut || (value == null && session.hasError)) {
+    return PushGate.closed;
+  }
+  if (value is! SessionSignedIn) return PushGate.waiting;
+  if (ref.read(versionGateProvider).required) return PushGate.waiting;
+  if (ref.read(appEnvironmentProvider).kind == AppKind.member) {
+    final consent = ref.read(consentGateProvider);
+    if (!consent.checked || consent.needed) return PushGate.waiting;
+  }
+  return PushGate.open;
 }

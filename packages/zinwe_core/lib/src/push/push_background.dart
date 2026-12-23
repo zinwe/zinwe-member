@@ -11,6 +11,7 @@ import '../env/app_environment.dart';
 import '../storage/token_store.dart';
 import 'notify_bridge.dart';
 import 'push_data.dart';
+import 'push_guard.dart';
 
 /// What the lock screen says for each kind (visibility private, §3.1).
 String publicTitleFor(String kind) => switch (kind) {
@@ -40,23 +41,56 @@ LocalNotification? notificationFor(PushData data) {
   );
 }
 
+/// What a data-only push becomes when nobody here may read it (signed out,
+/// or for another account): no names, no actions, no link (a1c #13).
+LocalNotification hiddenNotificationFor(PushData data) => LocalNotification(
+  tag: data.id ?? data.kind,
+  channel: data.channel ?? data.kind,
+  kind: data.kind,
+  title: publicTitleFor(data.kind),
+  body: 'Sign in to see this.',
+  publicTitle: publicTitleFor(data.kind),
+);
+
 /// Draws a data-only push. Notification-form pushes are drawn by Android.
-Future<void> showDataOnly(PushData data, NotifyBridge bridge) async {
+/// Its text and actions are drawn only when [audience] may see it; with no
+/// audience (the subject names no app) it is drawn hidden.
+Future<void> showDataOnly(
+  PushData data,
+  NotifyBridge bridge, {
+  required PushAudience? audience,
+}) async {
   if (!data.dataOnly) return;
-  final n = notificationFor(data);
+  final open = audience != null && await audience.sees(data);
+  final n = open ? notificationFor(data) : hiddenNotificationFor(data);
   if (n != null) await bridge.show(n);
 }
 
 /// FCM's background handler (its own isolate, app not in front).
 @pragma('vm:entry-point')
 Future<void> zinweFirebaseBackground(RemoteMessage message) async {
+  // Secure storage is read below: its plugin must be registered here.
+  DartPluginRegistrant.ensureInitialized();
   final data = PushData.parse(message.data);
   if (data == null) return;
-  await showDataOnly(data, const MethodChannelNotifyBridge());
+  await showDataOnly(
+    data,
+    const MethodChannelNotifyBridge(),
+    audience: PushAudience.forSubject(data.subject),
+  );
 }
 
 /// How an Approve / Decline tap ended.
-enum ApprovalResult { approved, declined, alreadyAnswered, signedOut, failed }
+enum ApprovalResult {
+  approved,
+  declined,
+  alreadyAnswered,
+  signedOut,
+  failed,
+
+  /// Tapped on a locked phone: nothing was sent (§3.1, a1c #12).
+  locked,
+}
 
 /// Sends the owner's answer and replaces the notification with what
 /// happened (core §5.5, BIZ-04). Never retries: a second tap of a lost
@@ -68,6 +102,31 @@ final class ApprovalDecider {
   final NotifyBridge bridge;
 
   Future<ApprovalResult> answer(ApprovalTap tap) async {
+    if (tap.locked) {
+      // The owner token is never used from a locked phone. The ask is drawn
+      // again, with its buttons when its type takes them, so the owner can
+      // answer once unlocked.
+      final type = tap.type;
+      await bridge.show(
+        LocalNotification(
+          tag: tap.tag,
+          channel: 'approval',
+          kind: 'approval',
+          title: tap.title ?? 'New request',
+          body: 'Unlock your phone to answer.',
+          link: tap.link,
+          approval: type == null
+              ? null
+              : ApprovalAsk(
+                  type: type,
+                  workLogId: tap.workLogId,
+                  actions: const ['approve', 'decline'],
+                ),
+          publicTitle: publicTitleFor('approval'),
+        ),
+      );
+      return ApprovalResult.locked;
+    }
     ApprovalResult result;
     String title;
     String? body;

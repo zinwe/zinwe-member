@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 
+import '../device/device_identity.dart';
 import '../providers.dart';
+import '../push/push_guard.dart';
 import 'session_state.dart';
 
 /// The session for the whole app. Loading while the token is read from
@@ -61,16 +63,34 @@ class SessionController extends AsyncNotifier<SessionState> {
 
   /// Signs out on the server (best effort) and on this phone (always).
   /// Signing out must work offline and with a dead token (core §4.5, X-14).
+  ///
+  /// When the server part fails for a reason other than a dead token, the
+  /// old token is kept (Keystore) with a clean-up marker, and push sends it
+  /// again on each start and resume until it goes through (a1c #14): else
+  /// the phone keeps getting the old account's pushes.
   Future<void> signOut() async {
     _signingOut = true;
+    String? leftOver;
     try {
       await ref.read(serverSignOutProvider)();
+    } on UnauthorizedError {
+      // Already revoked or too old: nothing left on the server.
     } on ApiError {
-      // Offline, already revoked or too old: the phone still signs out.
+      // Offline or a server error: the phone still signs out, and the
+      // server part is tried again later.
+      leftOver = await _readToken();
     } finally {
       _signingOut = false;
     }
-    await _endLocally(null);
+    await _endLocally(null, null, leftOver);
+  }
+
+  Future<String?> _readToken() async {
+    try {
+      return await ref.read(tokenStoreProvider).read();
+    } on Object {
+      return null;
+    }
   }
 
   void _onServerSignedOut(SignedOutSignal signal) {
@@ -81,8 +101,22 @@ class SessionController extends AsyncNotifier<SessionState> {
     );
   }
 
-  Future<void> _endLocally(String? reason, [String? detail]) async {
+  Future<void> _endLocally(
+    String? reason, [
+    String? detail,
+    String? serverLeftOver,
+  ]) async {
     if (state.value is SessionSignedOut) return;
+    try {
+      // Push forgets this phone's FCM token (and, with [serverLeftOver],
+      // sends the sign-out again) even if the app dies right after this.
+      await PushCleanup(
+        ref.read(keyValueStoreProvider),
+        ref.read(appEnvironmentProvider).kind,
+      ).mark(token: serverLeftOver);
+    } on Object {
+      // Storage blocked: push still forgets the token in this run.
+    }
     try {
       await ref.read(tokenStoreProvider).clear();
     } on Object {

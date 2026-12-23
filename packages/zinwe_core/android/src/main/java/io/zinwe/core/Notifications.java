@@ -12,6 +12,7 @@ import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 
@@ -54,6 +55,7 @@ final class Notifications {
         String kind = (String) m.get("kind");
         String publicTitle = (String) m.get("publicTitle");
         Object workLog = m.get("workLogId");
+        String approvalType = (String) m.get("approvalType");
         int icon = smallIcon(c);
 
         Notification publicVersion = new NotificationCompat.Builder(c, channel)
@@ -75,8 +77,10 @@ final class Notifications {
             int id = ((Number) workLog).intValue();
             b.setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                    .addAction(action(c, tag, id, "approve", (String) m.get("approveLabel"), title, link))
-                    .addAction(action(c, tag, id, "decline", (String) m.get("declineLabel"), title, link));
+                    .addAction(action(c, tag, id, approvalType, "approve",
+                            (String) m.get("approveLabel"), title, link))
+                    .addAction(action(c, tag, id, approvalType, "decline",
+                            (String) m.get("declineLabel"), title, link));
         }
         NotificationManagerCompat nm = NotificationManagerCompat.from(c);
         if (!nm.areNotificationsEnabled()) return;
@@ -96,12 +100,13 @@ final class Notifications {
      * unlocked before the owner token is used (section 3.1).
      */
     private static NotificationCompat.Action action(
-            Context c, String tag, int workLogId, String action, String label, String title,
-            String link) {
+            Context c, String tag, int workLogId, String approvalType, String action,
+            String label, String title, String link) {
         Intent i = new Intent(c, ZinweNotifyReceiver.class)
                 .setAction(ACTION_APPROVAL + "." + action)
                 .putExtra("tag", tag)
                 .putExtra("workLogId", workLogId)
+                .putExtra("approvalType", approvalType)
                 .putExtra("action", action)
                 .putExtra("title", title)
                 .putExtra("link", link);
@@ -121,10 +126,32 @@ final class Notifications {
         i.setPackage(c.getPackageName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(ZinweCorePlugin.EXTRA_LINK, link == null ? "" : link)
-                .putExtra(ZinweCorePlugin.EXTRA_KIND, kind);
+                .putExtra(ZinweCorePlugin.EXTRA_KIND, kind)
+                .putExtra(ZinweCorePlugin.EXTRA_NONCE, openNonce(c));
         return PendingIntent.getActivity(
                 c, tag == null ? 0 : tag.hashCode(), i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /**
+     * A random value made once per install and kept in private prefs. Only
+     * the app's own notification intents carry it, so a link that another
+     * app puts on an intent to the exported launcher activity is ignored
+     * (a1c #16).
+     */
+    static synchronized String openNonce(Context c) {
+        android.content.SharedPreferences p =
+                c.getSharedPreferences(ZinweCorePlugin.PREFS, Context.MODE_PRIVATE);
+        String n = p.getString(ZinweCorePlugin.PREF_NONCE, null);
+        if (n == null || n.isEmpty()) {
+            byte[] b = new byte[24];
+            new SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            n = sb.toString();
+            p.edit().putString(ZinweCorePlugin.PREF_NONCE, n).apply();
+        }
+        return n;
     }
 
     private static int smallIcon(Context c) {

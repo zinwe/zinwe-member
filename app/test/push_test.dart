@@ -2,6 +2,7 @@
 // server once signed in and the notice is accepted, and a tapped
 // notification opens its screen (specs/v20.md §3.2).
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zinwe_app/src/routes.dart';
 import 'package:zinwe_core/testing.dart';
@@ -74,12 +75,48 @@ void main() {
       ..push = FakePushMessaging(
         initialPush: const PushData(kind: 'chat', link: '/chat/g/12'),
       );
-    rig.adapter.on('GET', _me, 200, meJson(needs: true));
+    rig.adapter
+      ..on('GET', _me, 200, meJson(needs: true))
+      ..on('POST', '/api/member/consent/', 200, {
+        'consent': {
+          'version': '2026-10-22',
+          'current_version': '2026-10-22',
+          'needs_acceptance': false,
+        },
+      })
+      ..on('PUT', _device, 200, {'id': 3});
     await rig.pump(tester);
     await tester.pumpAndSettle();
     expect(find.text('Before you start'), findsOneWidget);
     expect(rig.adapter.sent('PUT', _device), isEmpty);
     expect(find.byType(ChatThreadScreen), findsNothing);
+
+    // a1c #3: the target was kept, so "I agree" lands on the thread, not
+    // on Home.
+    await tester.ensureVisible(find.text('I agree'));
+    await tester.tap(find.text('I agree'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatThreadScreen), findsOneWidget);
+    expect(rig.adapter.sent('PUT', _device), hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 1));
+    }
+  });
+
+  testWidgets('a tapped push on a signed-out phone is dropped: signing in '
+      'later opens Home, not the old target', (tester) async {
+    final rig = Rig()
+      ..push = FakePushMessaging(
+        initialPush: const PushData(kind: 'chat', link: '/chat/g/12'),
+      );
+    await rig.pump(tester);
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatThreadScreen), findsNothing);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(Navigator).first),
+    );
+    expect(container.read(pushOpenProvider), isNull);
   });
 
   testWidgets('a build without Firebase runs on the live channel alone', (

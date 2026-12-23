@@ -23,6 +23,7 @@ export 'src/push/push_background.dart'
     show
         ApprovalDecider,
         ApprovalResult,
+        hiddenNotificationFor,
         notificationFor,
         publicTitleFor,
         showDataOnly,
@@ -30,6 +31,7 @@ export 'src/push/push_background.dart'
         zinweNotifyDispatcher;
 export 'src/push/push_channels.dart';
 export 'src/push/push_data.dart';
+export 'src/push/push_guard.dart';
 export 'src/push/push_link.dart';
 export 'src/push/push_messaging.dart';
 export 'src/push/push_runtime.dart';

@@ -16,10 +16,13 @@ final appEnvironmentProvider = Provider<AppEnvironment>(
   ),
 );
 
+/// Where [kind]'s sign-in token is kept in secure storage.
+String tokenKeyFor(AppKind kind) => 'zinwe.${kind.apiName}.token';
+
 /// The token store, one key per app so both apps on one phone never mix.
 final tokenStoreProvider = Provider<TokenStore>((ref) {
   final kind = ref.watch(appEnvironmentProvider).kind;
-  return SecureTokenStore(key: 'zinwe.${kind.apiName}.token');
+  return SecureTokenStore(key: tokenKeyFor(kind));
 });
 
 /// The one HTTP client for the app.

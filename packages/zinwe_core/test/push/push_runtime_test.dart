@@ -217,6 +217,141 @@ void main() {
     expect(c.read(pushRuntimeProvider), PushStatus.idle);
   });
 
+  group('a sign-out left undone is finished later (a1c #14)', () {
+    Future<ProviderContainer> start(
+      MemoryKeyValueStore kv,
+      ScriptAdapter adapter, {
+      String? token,
+    }) async {
+      final (c, _) = await boot(
+        token: token,
+        adapter: adapter,
+        environment: businessEnv,
+        store: kv,
+      );
+      return c;
+    }
+
+    test('Business, offline at sign-out: the DELETE and the FCM delete are '
+        'kept across a restart and retried on each start and resume until '
+        'they go through, with the old token', () async {
+      final kv = MemoryKeyValueStore();
+      final adapter = ScriptAdapter()
+        ..on('PUT', '/api/push/device/', 200, registered)
+        ..on('DELETE', '/api/push/device/', 503);
+      final c = await start(kv, adapter, token: 'ot_1');
+      final installId =
+          (adapter.sent('PUT', '/api/push/device/').single.data
+              as Map)['install_id'];
+      // FCM can't delete either (offline).
+      fcm.failDeletes = 2;
+      await c.read(sessionControllerProvider.notifier).signOut();
+      await pumpEventQueue();
+      await c.read(pushRuntimeProvider.notifier).settled;
+      expect(c.read(sessionControllerProvider).value, isA<SessionSignedOut>());
+      final marker = kv.values['zinwe.zinwe_business.push_cleanup'];
+      expect(marker, isNotNull);
+      expect(kv.values['zinwe.zinwe_business.cleanup_token'], 'ot_1');
+      expect(
+        adapter.sent('DELETE', '/api/push/device/'),
+        hasLength(2),
+        reason: 'sign-out, then the clean-up right after',
+      );
+      c.dispose();
+
+      // Restart, still offline: tried again, still kept.
+      adapter.on('DELETE', '/api/push/device/', 503);
+      final c2 = await start(kv, adapter);
+      expect(adapter.sent('DELETE', '/api/push/device/'), hasLength(3));
+      expect(kv.values['zinwe.zinwe_business.push_cleanup'], isNotNull);
+      expect(fcm.deletes, 0);
+
+      // Back online: the next resume finishes it.
+      adapter.on('DELETE', '/api/push/device/', 204);
+      await c2.read(pushRuntimeProvider.notifier).resumed();
+      await c2.read(pushRuntimeProvider.notifier).settled;
+      final last = adapter.sent('DELETE', '/api/push/device/').last;
+      expect(last.headers['Authorization'], 'Token ot_1');
+      expect(last.data, {'app': 'zinwe_business', 'install_id': installId});
+      expect(fcm.deletes, 1);
+      expect(
+        kv.values.containsKey('zinwe.zinwe_business.push_cleanup'),
+        isFalse,
+      );
+      expect(
+        kv.values.containsKey('zinwe.zinwe_business.cleanup_token'),
+        isFalse,
+      );
+      // Signed out the whole time: no session was touched.
+      expect(c2.read(sessionControllerProvider).value, isA<SessionSignedOut>());
+    });
+
+    test('member, offline at sign-out: the logout goes again with the old '
+        'session token; a 401 then means it is gone already', () async {
+      final kv = MemoryKeyValueStore();
+      final adapter = ScriptAdapter()
+        ..on('GET', '/api/member/me/', 200, meJson())
+        ..on('PUT', '/api/push/device/', 200, registered)
+        ..on('POST', '/api/member/auth/logout/', 503)
+        ..on('POST', '/api/member/auth/logout/', 401, {
+          'code': 'session_revoked',
+        });
+      final (c, _) = await boot(adapter: adapter, store: kv);
+      await c.read(sessionControllerProvider.notifier).signOut();
+      await pumpEventQueue();
+      await c.read(pushRuntimeProvider.notifier).settled;
+      final logouts = adapter.sent('POST', '/api/member/auth/logout/');
+      expect(logouts, hasLength(2));
+      expect(logouts.last.headers['Authorization'], 'Member zm_1');
+      expect(kv.values.containsKey('zinwe.zinwe.push_cleanup'), isFalse);
+      expect(kv.values.containsKey('zinwe.zinwe.cleanup_token'), isFalse);
+      expect(fcm.deletes, 1);
+    });
+
+    test('the next person signing in: the left-over clean-up runs first, then '
+        'their token is registered and the marker goes', () async {
+      final kv = MemoryKeyValueStore({
+        'zinwe.zinwe_business.push_cleanup': '{"server":true,"fcm":true}',
+        'zinwe.zinwe_business.cleanup_token': 'ot_old',
+      });
+      final adapter = ScriptAdapter()
+        ..on('DELETE', '/api/push/device/', 204)
+        ..on('PUT', '/api/push/device/', 200, registered);
+      await start(kv, adapter, token: 'ot_new');
+      expect(calls(adapter), [
+        'DELETE /api/push/device/',
+        'PUT /api/push/device/',
+      ]);
+      expect(
+        adapter
+            .sent('DELETE', '/api/push/device/')
+            .single
+            .headers['Authorization'],
+        'Token ot_old',
+      );
+      expect(fcm.deletes, 1, reason: 'before the new token was read');
+      expect(kv.values, isNot(contains('zinwe.zinwe_business.push_cleanup')));
+      expect(kv.values, isNot(contains('zinwe.zinwe_business.cleanup_token')));
+    });
+  });
+
+  test('member: the registered subject is kept for the data-only check '
+      '(a1c #13), and forgotten at sign-out', () async {
+    final kv = MemoryKeyValueStore();
+    final adapter = ScriptAdapter()
+      ..on('GET', '/api/member/me/', 200, meJson())
+      ..on('PUT', '/api/push/device/', 200, registered)
+      ..on('GET', '/api/member/me/', 200, meJson())
+      ..on('POST', '/api/member/auth/logout/', 204);
+    final (c, _) = await boot(adapter: adapter, store: kv);
+    await pumpEventQueue();
+    expect(kv.values['zinwe.zinwe.push_subject'], 'm34');
+    await c.read(sessionControllerProvider.notifier).signOut();
+    await pumpEventQueue();
+    await c.read(pushRuntimeProvider.notifier).settled;
+    expect(kv.values.containsKey('zinwe.zinwe.push_subject'), isFalse);
+  });
+
   test('a push in front with a cursor wakes the live channel (the cursor is '
       'never stored); a data-only owner ask is drawn even in front', () async {
     final adapter = ScriptAdapter()
@@ -248,6 +383,7 @@ void main() {
           'title': 'Karan wants to take a break',
           'link': '/activity?member=34',
           'cursor': '10241',
+          'subject': 'o12',
           'approval':
               '{"type":"break","id":981,"actions":["approve","decline"]}',
         })!,
@@ -255,7 +391,26 @@ void main() {
     await pumpEventQueue();
     expect(wakes, 1, reason: 'only the push with a cursor');
     expect(bridge.shown.single.tag, 'approval-981');
+    expect(bridge.shown.single.title, 'Karan wants to take a break');
     expect(c.read(liveCursorHolderProvider).value, isNull);
+
+    // An ask for another owner on this install is drawn hidden (a1c #13).
+    await c
+        .read(keyValueStoreProvider)
+        .write(PushAudience.subjectKey(AppKind.business), 'o12');
+    fcm.arrive(
+      PushData.parse({
+        'kind': 'approval',
+        'id': 'approval-982',
+        'channel': 'approval',
+        'title': 'Someone else wants a break',
+        'subject': 'o99',
+        'approval': '{"type":"break","id":982,"actions":["approve","decline"]}',
+      })!,
+    );
+    await pumpEventQueue();
+    expect(bridge.shown.last.title, 'New request');
+    expect(bridge.shown.last.body, 'Sign in to see this.');
   });
 
   test('a tap (system-drawn, app-drawn or the launch push) opens its '

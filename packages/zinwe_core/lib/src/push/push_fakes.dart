@@ -21,7 +21,12 @@ final class FakePushMessaging implements PushMessaging {
   String? currentToken;
   PushData? initialPush;
   int permissionAsks = 0;
+
+  /// Token deletes that went through.
   int deletes = 0;
+
+  /// How many next deletes fail (offline).
+  int failDeletes = 0;
 
   final StreamController<String> _refresh = StreamController.broadcast();
   final StreamController<PushData> _front = StreamController.broadcast();
@@ -65,8 +70,13 @@ final class FakePushMessaging implements PushMessaging {
 
   @override
   Future<void> deleteToken() async {
+    if (failDeletes > 0) {
+      failDeletes--;
+      throw StateError('offline');
+    }
     deletes++;
-    currentToken = null;
+    // FCM hands out a new token on the next ask, as the real one does.
+    currentToken = 'fcm-new-$deletes';
   }
 }
 

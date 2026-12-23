@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 
 import androidx.annotation.NonNull;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +30,8 @@ public final class ZinweCorePlugin
 
     static final String EXTRA_LINK = "io.zinwe.core.LINK";
     static final String EXTRA_KIND = "io.zinwe.core.KIND";
+    static final String EXTRA_NONCE = "io.zinwe.core.NONCE";
+    static final String PREF_NONCE = "open_nonce";
     static final String PREFS = "io.zinwe.core.notify";
     static final String PREF_HANDLE = "dispatcher_handle";
     static final String PREF_APP = "app";
@@ -79,15 +83,28 @@ public final class ZinweCorePlugin
         return false;
     }
 
-    /** Keeps the link of a tapped app-drawn notification, once. */
+    /**
+     * Keeps the link of a tapped app-drawn notification, once. The launcher
+     * activity is exported, so any app can start it with these extras: a
+     * link counts only when it carries this install's nonce, which only the
+     * app's own notifications hold (a1c #16).
+     */
     private void read(Intent intent) {
         if (intent == null || !intent.hasExtra(EXTRA_LINK)) return;
-        Map<String, Object> m = new HashMap<>();
-        m.put("link", intent.getStringExtra(EXTRA_LINK));
-        m.put("kind", intent.getStringExtra(EXTRA_KIND));
-        launch = m;
+        String nonce = intent.getStringExtra(EXTRA_NONCE);
+        boolean ours = nonce != null && context != null
+                && MessageDigest.isEqual(
+                        nonce.getBytes(StandardCharsets.UTF_8),
+                        Notifications.openNonce(context).getBytes(StandardCharsets.UTF_8));
+        if (ours) {
+            Map<String, Object> m = new HashMap<>();
+            m.put("link", intent.getStringExtra(EXTRA_LINK));
+            m.put("kind", intent.getStringExtra(EXTRA_KIND));
+            launch = m;
+        }
         intent.removeExtra(EXTRA_LINK);
         intent.removeExtra(EXTRA_KIND);
+        intent.removeExtra(EXTRA_NONCE);
     }
 
     @Override

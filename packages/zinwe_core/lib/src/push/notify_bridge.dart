@@ -80,6 +80,8 @@ final class ApprovalTap {
     required this.approve,
     this.title,
     this.link,
+    this.type,
+    this.locked = false,
   });
 
   static ApprovalTap? fromMap(Map<Object?, Object?>? map) {
@@ -94,8 +96,13 @@ final class ApprovalTap {
       tag: tag,
       workLogId: id,
       approve: approve == 'approve',
-      title: map['title'] as String?,
-      link: map['link'] as String?,
+      title: map['title'] is String ? map['title']! as String : null,
+      link: map['link'] is String ? map['link']! as String : null,
+      type: map['approvalType'] is String
+          ? map['approvalType']! as String
+          : null,
+      // Anything but a plain false counts as locked: never send by mistake.
+      locked: map['locked'] != false,
     );
   }
 
@@ -107,6 +114,14 @@ final class ApprovalTap {
   /// The ask's title, e.g. "Emily Carter asks for a break".
   final String? title;
   final String? link;
+
+  /// The ask's type (`break`, `logout`), so a refused tap can be drawn
+  /// again with its buttons.
+  final String? type;
+
+  /// The phone was locked when the button was tapped (Android 7–11 ignore
+  /// `setAuthenticationRequired`): the answer is never sent then (§3.1).
+  final bool locked;
 }
 
 /// The phone's notification side: channels, drawing, the launch link and
