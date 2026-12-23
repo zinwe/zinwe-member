@@ -215,6 +215,13 @@ final class Outbox {
           if (via.isNotEmpty) 'via': via,
           'file_id': ?fileId,
           'file_ref': ?fileRef,
+          // Phone-only: what a lost answer is matched on (a Drive ref is
+          // copied into a new row, so its name and size are what is left).
+          // Never sent ([_wire]).
+          if (fileRef != null && fileShown?['name'] is String)
+            _localFileName: fileShown!['name'],
+          if (fileRef != null && fileShown?['size'] is num)
+            _localFileSize: fileShown!['size'],
         },
         idempotency: ref,
       );
@@ -534,7 +541,7 @@ final class Outbox {
     switch (row.kind) {
       case OutboxKind.chatLine:
       case OutboxKind.adminLine:
-        final json = await chat.send(row.target, payload);
+        final json = await chat.send(row.target, _wire(payload));
         await store.transaction(() async {
           if (chat.isAdmin(row.target)) {
             await store.putAdminLine(row.target, json);
@@ -772,6 +779,18 @@ final class Outbox {
     return true;
   }
 
+  /// Payload keys kept on the phone only.
+  static const String _localFileName = '_file_name';
+  static const String _localFileSize = '_file_size';
+
+  /// The payload as the server takes it (no phone-only keys).
+  static Map<String, Object?> _wire(Map<String, Object?> payload) =>
+      payload.containsKey(_localFileName) || payload.containsKey(_localFileSize)
+      ? ({...payload}
+          ..remove(_localFileName)
+          ..remove(_localFileSize))
+      : payload;
+
   /// A line sent with a file only matches a line holding that file: two
   /// photos sent with no words must not be taken for each other.
   static bool _sameFile(Map<String, Object?> payload, Object? file) {
@@ -780,7 +799,14 @@ final class Outbox {
     if (id == null && copied == null) return file == null;
     if (file is! Map) return false;
     if (id != null) return file['id'] == id;
-    // A Drive ref is copied into a new row: its name is what is left.
+    // A Drive ref is copied into a new row: its name and size are what is
+    // left. An op queued before they were kept matches any file line.
+    final name = payload[_localFileName];
+    final size = payload[_localFileSize];
+    if (name is String && file['name'] != name) return false;
+    if (size is num && (file['size'] as num?)?.toInt() != size.toInt()) {
+      return false;
+    }
     return true;
   }
 

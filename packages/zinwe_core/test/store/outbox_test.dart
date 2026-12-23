@@ -110,6 +110,58 @@ void main() {
     );
   });
 
+  test(
+    'a1d #20: a Drive ref line whose answer was lost matches only a line '
+    'with that file name and size; the name never goes to the server',
+    () async {
+      for (final (name, size, matches) in [
+        ('plan.pdf', 10, true),
+        ('other.pdf', 10, false),
+        ('plan.pdf', 11, false),
+      ]) {
+        store = memoryStore(nowMicros: () => nowMs * 1000);
+        var down = true;
+        final adapter = GateAdapter((o) async {
+          if (o.method == 'POST' && down) return (503, {'code': 'down'});
+          if (o.method == 'GET') {
+            return (
+              200,
+              [
+                {
+                  ...lineJson(300, body: '', at: '2026-12-22T06:00:00Z'),
+                  'file': {'id': 'copy-1', 'name': name, 'size': size},
+                },
+              ],
+            );
+          }
+          return echoLine(o);
+        });
+        final outbox = outboxOver(adapter, self: () async => 4);
+        await outbox.sendLine(
+          'g7',
+          '',
+          fileRef: 'f-9',
+          fileShown: {'id': 'f-9', 'name': 'plan.pdf', 'size': 10},
+        );
+        await outbox.run();
+        final first = bodyOf(
+          adapter.sent('POST', '/api/member/chat/7/messages/').single,
+        );
+        expect(first.keys.where((k) => k.startsWith('_')), isEmpty);
+        expect(first['file_ref'], 'f-9');
+        down = false;
+        nowMs += 2000;
+        await outbox.run();
+        expect(
+          adapter.sent('POST', '/api/member/chat/7/messages/'),
+          hasLength(matches ? 1 : 2),
+          reason: '$name $size',
+        );
+        expect(await outbox.ops(), isEmpty);
+      }
+    },
+  );
+
   test('lines keep their order inside one chat; another chat is not held '
       'up', () async {
     var down = true;

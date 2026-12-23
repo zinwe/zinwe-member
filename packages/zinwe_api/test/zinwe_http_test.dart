@@ -127,6 +127,27 @@ void main() {
       );
     });
 
+    test('a 503 keeps its Retry-After (C43 "ask later")', () async {
+      final h = Harness(retryPolicy: RetryPolicy.none)
+        ..adapter.reply(
+          503,
+          {'code': 'preview_busy'},
+          {
+            'retry-after': ['45'],
+          },
+        );
+      await expectLater(
+        h.http.get('/api/chat/preview/'),
+        throwsA(
+          isA<HttpStatusError>().having(
+            (e) => e.retryAfter,
+            'retryAfter',
+            const Duration(seconds: 45),
+          ),
+        ),
+      );
+    });
+
     test('other statuses keep code, detail and body', () async {
       final h = Harness()
         ..adapter.reply(400, {'code': 'invalid_code', 'detail': 'Wrong code.'});

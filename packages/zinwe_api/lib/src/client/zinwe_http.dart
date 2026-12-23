@@ -290,6 +290,7 @@ ApiError _mapStatus(Response<Object?>? response) {
         code: code,
         detail: detail,
         body: body,
+        retryAfter: _retryAfterHeader(response),
       );
   }
 }

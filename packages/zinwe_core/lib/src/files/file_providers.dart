@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:zinwe_api/zinwe_api.dart';
@@ -56,16 +57,7 @@ final uploadDeliveryProvider = Provider<UploadDelivery>((ref) {
         conv,
         job.body,
         fileId: file.id,
-        fileShown: {
-          'id': file.id,
-          'name': file.name,
-          'size': file.size,
-          'kind': file.kind,
-          'mime': file.mime,
-          'store': file.store,
-          'duration_s': ?file.durationS,
-          'mine': true,
-        },
+        fileShown: shownFileJson(file),
       );
       return;
     }
@@ -79,21 +71,27 @@ final uploadDeliveryProvider = Provider<UploadDelivery>((ref) {
   };
 });
 
+/// Where an app keeps its upload jobs (also wiped by the session at
+/// sign-out, even when [driveUploadsProvider] was never made).
+String driveUploadsKey(AppKind kind) => 'zinwe.${kind.apiName}.drive_uploads';
+
 /// Files on their way to the company's Drive (MB11, BE-05). Resumed when
-/// the session is signed in; every job and cached copy is wiped at
-/// sign-out.
+/// the session is signed in, when the network comes back, when the app
+/// comes to the foreground ([UploadsLifecycle]) and on their own with a
+/// back-off; every job and cached copy is wiped at sign-out.
 final driveUploadsProvider = Provider<DriveUploads>((ref) {
   final kind = ref.watch(appEnvironmentProvider).kind;
+  bool signedIn() =>
+      ref.read(sessionControllerProvider).value is SessionSignedIn;
   final uploads = DriveUploads(
     routes: ref.watch(driveRoutesProvider),
     transport: ref.watch(uploadTransportProvider),
     store: ref.watch(keyValueStoreProvider),
-    storeKey: 'zinwe.${kind.apiName}.drive_uploads',
+    storeKey: driveUploadsKey(kind),
     cacheDir: ref.watch(fileCacheDirProvider),
     deliver: (job, file) => ref.read(uploadDeliveryProvider)(job, file),
+    mayRetry: signedIn,
   );
-  bool signedIn() =>
-      ref.read(sessionControllerProvider).value is SessionSignedIn;
   final network = ref.watch(networkChangesProvider).listen((results) {
     final online = results.any((r) => r != ConnectivityResult.none);
     if (online && signedIn()) unawaited(uploads.resumeAll());
@@ -127,6 +125,46 @@ final driveUploadJobsProvider = StreamProvider<List<UploadJob>>((ref) {
   });
   return out.stream;
 });
+
+/// Keeps [driveUploadsProvider] alive from the app's start, so waiting
+/// uploads resume when the app opens (not only once a chat or task screen
+/// is shown), and resumes them when the app comes back to the foreground.
+/// Put it once above the app's router (the member app).
+class UploadsLifecycle extends ConsumerStatefulWidget {
+  const UploadsLifecycle({required this.child, super.key});
+
+  final Widget child;
+
+  @override
+  ConsumerState<UploadsLifecycle> createState() => _UploadsLifecycleState();
+}
+
+class _UploadsLifecycleState extends ConsumerState<UploadsLifecycle> {
+  late final AppLifecycleListener _listener;
+
+  @override
+  void initState() {
+    super.initState();
+    _listener = AppLifecycleListener(onResume: _resume);
+  }
+
+  void _resume() {
+    if (ref.read(sessionControllerProvider).value is! SessionSignedIn) return;
+    unawaited(ref.read(driveUploadsProvider).resumeAll());
+  }
+
+  @override
+  void dispose() {
+    _listener.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.watch(driveUploadsProvider);
+    return widget.child;
+  }
+}
 
 /// Files opened from a ticket are kept in `opened/` until sign-out.
 Future<Directory> openedFilesDir(Future<Directory> Function() cache) async {

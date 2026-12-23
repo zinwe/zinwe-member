@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -183,6 +184,39 @@ void main() {
         ).reason,
         'rule_pc',
       );
+    });
+
+    test('rule_pc with no size says the kind, as the server does (rules.py '
+        'refusal); a private note has its own words', () {
+      expect(
+        refusalText('rule_pc', kind: 'image'),
+        'Pictures are sent from a PC.',
+      );
+      expect(refusalText('rule_pc'), 'Files are sent from a PC.');
+      expect(
+        refusalText('rule_pc', kind: 'video', overMb: 25),
+        'Videos over 25 MB are sent from a PC.',
+      );
+      expect(
+        refusalText('private_note'),
+        'Files on a private note stay on your PC.',
+      );
+      expect(
+        refusalText('no_drive'),
+        'Add files from the Zinwe app on your PC.',
+      );
+    });
+
+    test('a task takes pictures, documents and files, never video, sound or '
+        'a risky name (task_service FILE_KINDS)', () {
+      expect(taskFileKinds, {'image', 'document', 'file'});
+      expect(taskTakesFile('site.jpg'), isTrue);
+      expect(taskTakesFile('plan.pdf'), isTrue);
+      expect(taskTakesFile('data.bin'), isTrue);
+      expect(taskTakesFile('clip.mp4'), isFalse);
+      expect(taskTakesFile('song.mp3'), isFalse);
+      expect(taskTakesFile('Voice.webm', 'audio/webm'), isFalse);
+      expect(taskTakesFile('setup.exe'), isFalse);
     });
 
     test('kinds as the server reads them', () {
@@ -446,6 +480,52 @@ void main() {
       expect(google.ranges, isEmpty);
     });
 
+    test('an abort before a piece sends nothing more; an abort while a PUT '
+        'is on the wire ends as UploadAborted, not as a drop', () async {
+      final google = FakeGoogle(size: 600 * 1024);
+      final abort = UploadAbort();
+      google.onPut = () {
+        if (google.ranges.length == 1) abort.abort();
+      };
+      final up = ResumableUpload(
+        transport: google,
+        source: BytesUploadSource(bytes(600 * 1024)),
+        session: Uri.parse(session),
+        chunkBytes: 262144,
+        abort: abort,
+      );
+      await expectLater(up.run(from: 0), throwsA(isA<UploadAborted>()));
+      expect(google.ranges, ['bytes 0-262143/614400']);
+
+      final again = ResumableUpload(
+        transport: google,
+        source: BytesUploadSource(bytes(10)),
+        session: Uri.parse(session),
+        chunkBytes: 262144,
+        abort: abort,
+      );
+      await expectLater(again.run(from: 0), throwsA(isA<UploadAborted>()));
+      expect(google.ranges, hasLength(1), reason: 'aborted: no byte goes');
+    });
+
+    test('Dio transport: an abort cancels the PUT in flight', () async {
+      final adapter = _HangingAdapter();
+      final t = DioUploadTransport(dio: Dio()..httpClientAdapter = adapter);
+      final abort = UploadAbort();
+      final up = ResumableUpload(
+        transport: t,
+        source: BytesUploadSource(bytes(10)),
+        session: Uri.parse(session),
+        chunkBytes: 262144,
+        abort: abort,
+      );
+      final run = up.run(from: 0);
+      await adapter.started.future;
+      abort.abort();
+      await expectLater(run, throwsA(isA<UploadAborted>()));
+      t.close();
+    });
+
     test('Range header reading', () {
       expect(nextByteFrom('bytes=0-262143'), 262144);
       expect(nextByteFrom(null), isNull);
@@ -516,6 +596,28 @@ void main() {
   });
 }
 
+/// An adapter whose answer never comes (a slow line).
+final class _HangingAdapter implements HttpClientAdapter {
+  final Completer<void> started = Completer<void>();
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (!started.isCompleted) started.complete();
+    await (cancelFuture ?? Completer<void>().future);
+    throw DioException.requestCancelled(
+      requestOptions: options,
+      reason: 'cancelled',
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
 /// Google's resumable endpoint in memory: keeps what it got, answers 308
 /// with `Range`, the file JSON at the end; can drop a PUT.
 final class FakeGoogle implements UploadTransport {
@@ -538,13 +640,18 @@ final class FakeGoogle implements UploadTransport {
 
   Uint8List get received => _held.toBytes();
 
+  /// Called before each PUT answers (a test can cancel mid-piece here).
+  void Function()? onPut;
+
   @override
   Future<UploadReply> put(
     Uri session,
     Uint8List bytes, {
     required String contentRange,
+    UploadAbort? abort,
   }) async {
     ranges.add(contentRange);
+    onPut?.call();
     final forced = answer;
     if (forced != null) return UploadReply(forced);
     if (contentRange.startsWith('bytes */')) {

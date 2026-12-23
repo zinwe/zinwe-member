@@ -62,15 +62,31 @@ final class UploadReply {
   final Map<String, Object?>? json;
 }
 
+/// Stops an upload in flight: the member cancelled it. [abort] ends the PUT
+/// that is on the wire (Dio's cancel token) and no other piece is sent.
+final class UploadAbort {
+  final Completer<void> _done = Completer<void>();
+
+  bool get aborted => _done.isCompleted;
+
+  /// Completes when [abort] is called.
+  Future<void> get whenAborted => _done.future;
+
+  void abort() {
+    if (!_done.isCompleted) _done.complete();
+  }
+}
+
 /// The HTTP side of an upload (v18 §3.6 "Client upload"). The real one is
 /// [DioUploadTransport]; tests give a fake that can drop the connection.
 abstract interface class UploadTransport {
   /// PUT [bytes] with `Content-Range: bytes a-b/size` (or `bytes */size`
-  /// when [bytes] is empty: a status check).
+  /// when [bytes] is empty: a status check). [abort] ends the PUT early.
   Future<UploadReply> put(
     Uri session,
     Uint8List bytes, {
     required String contentRange,
+    UploadAbort? abort,
   });
 }
 
@@ -100,6 +116,11 @@ final class UploadSessionGone extends DriveUploadError {
 /// not one of Google's upload URLs.
 final class UploadRefused extends DriveUploadError {
   const UploadRefused(super.message);
+}
+
+/// The member cancelled ([UploadAbort]): nothing more is sent.
+final class UploadAborted extends DriveUploadError {
+  const UploadAborted() : super('Cancelled');
 }
 
 /// `bytes=0-1048575` → 1048576 (the next byte to send); null when the
@@ -133,6 +154,7 @@ final class ResumableUpload {
     required this.session,
     required this.chunkBytes,
     this.onProgress,
+    this.abort,
     bool Function(Uri url)? allowUrl,
   }) : _allow = allowUrl ?? isGoogleUploadUrl;
 
@@ -140,6 +162,9 @@ final class ResumableUpload {
   final UploadSource source;
   final Uri session;
   final int chunkBytes;
+
+  /// Set when the member cancels: the PUT in flight ends, no next piece.
+  final UploadAbort? abort;
 
   /// Bytes Google holds so far, out of [UploadSource.length].
   final void Function(int sent, int total)? onProgress;
@@ -204,11 +229,20 @@ final class ResumableUpload {
   }
 
   Future<UploadReply> _put(Uint8List bytes, String range) async {
+    if (abort?.aborted ?? false) throw const UploadAborted();
     try {
-      return await transport.put(session, bytes, contentRange: range);
+      final reply = await transport.put(
+        session,
+        bytes,
+        contentRange: range,
+        abort: abort,
+      );
+      if (abort?.aborted ?? false) throw const UploadAborted();
+      return reply;
     } on DriveUploadError {
       rethrow;
     } on Object catch (e) {
+      if (abort?.aborted ?? false) throw const UploadAborted();
       throw UploadInterrupted(e.runtimeType.toString());
     }
   }
@@ -256,9 +290,15 @@ final class DioUploadTransport implements UploadTransport {
     Uri session,
     Uint8List bytes, {
     required String contentRange,
+    UploadAbort? abort,
   }) async {
+    final cancel = CancelToken();
+    if (abort != null) {
+      unawaited(abort.whenAborted.then((_) => cancel.cancel('cancelled')));
+    }
     final res = await _dio.putUri<Object?>(
       session,
+      cancelToken: cancel,
       data: Stream<List<int>>.value(bytes),
       options: Options(
         headers: {

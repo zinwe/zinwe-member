@@ -1,6 +1,7 @@
 // MB11 (BE-05): files picked on the phone go to the company's Drive
 // through the server's one-upload session; the phone holds no Google
 // token. Fakes for the server routes and for Google.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -33,6 +34,9 @@ final class FakeRoutes implements DriveRoutes {
   HttpStatusError? refuseRegister;
   HttpStatusError? refuseSession;
 
+  /// Register answers a file already in Drive with no upload.
+  bool alreadyInDrive = false;
+
   FileUpload _session() {
     sessionCount += 1;
     return FileUpload(
@@ -55,6 +59,9 @@ final class FakeRoutes implements DriveRoutes {
     calls.add('register $name $size ${jsonEncode(target.toJson())}');
     final no = refuseRegister;
     if (no != null) throw no;
+    if (alreadyInDrive) {
+      return RegisteredFile(file: _file('f-1', state: 'ready'));
+    }
     return RegisteredFile(file: _file('f-1'), upload: _session());
   }
 
@@ -90,16 +97,42 @@ final class FakeGoogle implements UploadTransport {
   int dropAfterPuts = -1;
   int _puts = 0;
 
+  /// Statuses Google answers first, one per PUT (503 = busy).
+  final List<int> busy = [];
+
+  /// Holds every byte PUT until completed (a slow line).
+  Completer<void>? gate;
+
+  /// Google ends the PUT even after the phone cancelled (it was already
+  /// on the wire).
+  bool ignoreAbort = false;
+  final Completer<void> putStarted = Completer<void>();
+
   @override
   Future<UploadReply> put(
     Uri session,
     Uint8List bytes, {
     required String contentRange,
+    UploadAbort? abort,
   }) async {
     urls.add(session);
     final key = session.queryParameters['upload_id']!;
     if (gone.contains(key)) return const UploadReply(404);
     ranges.add(contentRange);
+    if (busy.isNotEmpty && !contentRange.startsWith('bytes */')) {
+      return UploadReply(busy.removeAt(0));
+    }
+    final g = gate;
+    if (g != null && !contentRange.startsWith('bytes */')) {
+      if (!putStarted.isCompleted) putStarted.complete();
+      await Future.any([
+        g.future,
+        if (abort != null && !ignoreAbort) abort.whenAborted,
+      ]);
+      if (!ignoreAbort && (abort?.aborted ?? false)) {
+        throw const SocketException('cancelled');
+      }
+    }
     final have = held[key] ?? 0;
     if (contentRange.startsWith('bytes */')) {
       if (have >= size) {
@@ -128,8 +161,11 @@ void main() {
   late FakeRoutes routes;
   late FakeGoogle google;
   late List<String> delivered;
+  late List<(Duration, void Function())> timers;
   var now = DateTime.utc(2026, 12, 23, 10);
   var failDelivery = false;
+  Exception? deliveryError;
+  var mayRetry = true;
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('zinwe_up_');
@@ -139,8 +175,11 @@ void main() {
     routes = FakeRoutes();
     google = FakeGoogle(3 * _kib);
     delivered = [];
+    timers = [];
     now = DateTime.utc(2026, 12, 23, 10);
     failDelivery = false;
+    deliveryError = null;
+    mayRetry = true;
   });
 
   tearDown(() async {
@@ -155,8 +194,15 @@ void main() {
       storeKey: 'zinwe.zinwe.drive_uploads',
       cacheDir: () async => Directory('${tmp.path}/cache'),
       now: () => now,
+      mayRetry: () => mayRetry,
+      timer: (wait, then) {
+        timers.add((wait, then));
+        return _NoTimer();
+      },
       deliver: (job, file) async {
         if (failDelivery) throw StateError('store closed');
+        final e = deliveryError;
+        if (e != null) throw e;
         delivered.add(
           '${job.convKey ?? job.target.kind} ${file.id} '
           '${file.state} "${job.body}"',
@@ -424,6 +470,233 @@ void main() {
     expect(Directory('${cache.path}/opened').existsSync(), isFalse);
   });
 
+  group('a1d review fixes', () {
+    test('#1 cancel while the last PUT is on the wire: the PUT is stopped, '
+        'never said done, never delivered, never stored again', () async {
+      google.gate = Completer<void>();
+      final up = make();
+      final job = await up.start(
+        source: picked,
+        name: 'site.jpg',
+        target: const FileTarget.group(7),
+        convKey: 'g7',
+      );
+      await google.putStarted.future;
+      await up.cancel(job.id);
+      google.gate!.complete();
+      await up.run(job.id);
+      await pumpEventQueue();
+      expect(routes.calls, isNot(contains(startsWith('done'))));
+      expect(routes.calls.last, 'failed f-1 cancelled');
+      expect(delivered, isEmpty);
+      expect(up.jobs, isEmpty);
+      expect(kv.values['zinwe.zinwe.drive_uploads'], '[]');
+    });
+
+    test('#1 Google finishes the PUT the phone cancelled: still no done and '
+        'no line (a photo under 8 MiB is one PUT)', () async {
+      google
+        ..gate = Completer<void>()
+        ..ignoreAbort = true;
+      final up = make();
+      final job = await up.start(
+        source: picked,
+        name: 'site.jpg',
+        target: const FileTarget.group(7),
+        convKey: 'g7',
+      );
+      await google.putStarted.future;
+      final cancel = up.cancel(job.id);
+      google.gate!.complete();
+      await cancel;
+      await up.run(job.id);
+      await pumpEventQueue();
+      expect(routes.calls, isNot(contains(startsWith('done'))));
+      expect(delivered, isEmpty);
+      expect(up.jobs, isEmpty);
+    });
+
+    test('#2 Google busy (503): the job waits, is tried again on its own '
+        'after 2 s with no network event, and finishes', () async {
+      google.busy.add(503);
+      final up = make();
+      final job = await up.start(
+        source: picked,
+        name: 'site.jpg',
+        target: const FileTarget.group(7),
+        convKey: 'g7',
+      );
+      await up.run(job.id);
+      final waiting = up.jobs.single;
+      expect(waiting.phase, UploadPhase.waiting);
+      expect(waiting.problem, isNotNull);
+      expect(timers.single.$1, const Duration(seconds: 2));
+
+      timers.single.$2();
+      await up.run(job.id);
+      expect(delivered, ['g7 f-1 ready ""']);
+      expect(up.jobs, isEmpty);
+    });
+
+    test('#2 the back-off grows to 60 s and stops while signed out', () async {
+      google.busy.addAll(List.filled(8, 503));
+      final up = make();
+      final job = await up.start(
+        source: picked,
+        name: 'site.jpg',
+        target: const FileTarget.group(7),
+        convKey: 'g7',
+      );
+      await up.run(job.id);
+      for (var i = 0; i < 6; i++) {
+        timers.last.$2();
+        await up.run(job.id);
+      }
+      expect(timers.map((t) => t.$1.inSeconds), [2, 4, 8, 16, 32, 60, 60]);
+      mayRetry = false;
+      timers.last.$2();
+      await up.run(job.id);
+      expect(timers, hasLength(7), reason: 'no new try while signed out');
+    });
+
+    test('#16 a task attach refused for good (400 wrong_target) stops the '
+        'job with the server words, tells the server, Try again re-sends '
+        'without a new upload', () async {
+      deliveryError = const HttpStatusError(
+        statusCode: 400,
+        code: 'wrong_target',
+        detail: 'This task is private now.',
+      );
+      final up = make();
+      final job = await up.start(
+        source: picked,
+        name: 'site.jpg',
+        target: const FileTarget.task(812),
+      );
+      await up.run(job.id);
+      final held = up.jobs.single;
+      expect(held.phase, UploadPhase.failed);
+      expect(held.problem, 'This task is private now.');
+      expect(routes.calls.last, 'failed f-1 other');
+      expect(timers, isEmpty, reason: 'no automatic try for a 4xx');
+
+      deliveryError = null;
+      final puts = google.ranges.length;
+      await up.retry(job.id);
+      expect(google.ranges.length, puts);
+      expect(delivered, ['task f-1 ready ""']);
+    });
+
+    test(
+      '#16 a 409 or 5xx on delivery stays waiting and is tried again',
+      () async {
+        deliveryError = const HttpStatusError(statusCode: 503);
+        final up = make();
+        final job = await up.start(
+          source: picked,
+          name: 'site.jpg',
+          target: const FileTarget.task(812),
+        );
+        await up.run(job.id);
+        expect(up.jobs.single.phase, UploadPhase.sending);
+        expect(timers, hasLength(1));
+      },
+    );
+
+    test('#10 a file the server already holds in Drive is delivered with no '
+        'upload and no session', () async {
+      routes.alreadyInDrive = true;
+      final up = make();
+      final job = await up.start(
+        source: picked,
+        name: 'site.jpg',
+        target: const FileTarget.group(7),
+        convKey: 'g7',
+      );
+      await up.run(job.id);
+      expect(google.ranges, isEmpty);
+      expect(routes.calls, isNot(contains(startsWith('session'))));
+      expect(delivered, ['g7 f-1 ready ""']);
+    });
+
+    test(
+      '#10 a start during the first slow read keeps the stored jobs',
+      () async {
+        google.dropAfterPuts = 0;
+        final first = make();
+        await first.start(
+          source: picked,
+          name: 'a.jpg',
+          target: const FileTarget.group(7),
+          convKey: 'g7',
+        );
+        await settle(first);
+        final stored = kv.values['zinwe.zinwe.drive_uploads']!;
+        final old = (jsonDecode(stored) as List).single as Map;
+
+        final slow = _SlowReadStore({'zinwe.zinwe.drive_uploads': stored});
+        final again = DriveUploads(
+          routes: routes,
+          transport: google,
+          store: slow,
+          storeKey: 'zinwe.zinwe.drive_uploads',
+          cacheDir: () async => Directory('${tmp.path}/cache'),
+          timer: (_, _) => _NoTimer(),
+          deliver: (_, _) async {},
+        );
+        addTearDown(again.dispose);
+        final a = again.start(
+          source: picked,
+          name: 'b.jpg',
+          target: const FileTarget.group(7),
+          convKey: 'g7',
+        );
+        final b = again.sweep();
+        await pumpEventQueue();
+        slow.release.complete();
+        await Future.wait([a, b]);
+        await settle(again);
+        final ids = [
+          for (final j
+              in jsonDecode(slow.values['zinwe.zinwe.drive_uploads']!) as List)
+            (j as Map)['id'],
+        ];
+        expect(ids, contains(old['id']));
+        expect(ids, hasLength(2));
+      },
+    );
+
+    test('#19 a job printed in a log carries no file name and no session', () {
+      final job = UploadJob(
+        id: 'j1',
+        path: '/c/uploads/j1-Salary slip.pdf',
+        name: 'Salary slip.pdf',
+        size: 10,
+        target: const FileTarget.group(1),
+        createdAt: DateTime.utc(2026, 12, 23),
+        sessionUrl: 'https://www.googleapis.com/upload/x?upload_id=secret',
+      );
+      expect(job.toString(), isNot(contains('Salary')));
+      expect(job.toString(), isNot(contains('secret')));
+      expect(job.toString(), contains('j1'));
+    });
+
+    test('#4 the waiting line drawn from an upload is shared and on Drive', () {
+      final shown = shownFileJson(_file('f-1', state: 'ready'));
+      final back = ChatFile.fromJson(shown);
+      expect(back.available, isTrue);
+      expect(back.drive?.state, 'ready');
+      expect(back.mine, isTrue);
+    });
+
+    test('isInCache only answers true for the app cache', () {
+      final cache = Directory('${tmp.path}/cache');
+      expect(isInCache('${cache.path}/picked-1-a.txt', cache), isTrue);
+      expect(isInCache('${tmp.path}/picked.jpg', cache), isFalse);
+      expect(isInCache('${tmp.path}/cache2/x', cache), isFalse);
+    });
+  });
+
   test('a job reads back from storage as it was written', () {
     final job = UploadJob(
       id: 'j1',
@@ -449,6 +722,38 @@ void main() {
     expect(back.file?.drive?.state, 'ready');
     expect(back.progress, 0.5);
   });
+}
+
+/// A timer the test fires by hand.
+final class _NoTimer implements Timer {
+  @override
+  bool get isActive => false;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() {}
+}
+
+/// A store whose first read is slow (a Keystore waking up).
+final class _SlowReadStore implements KeyValueStore {
+  _SlowReadStore(this.values);
+
+  final Map<String, String> values;
+  final Completer<void> release = Completer<void>();
+
+  @override
+  Future<String?> read(String key) async {
+    await release.future;
+    return values[key];
+  }
+
+  @override
+  Future<void> write(String key, String value) async => values[key] = value;
+
+  @override
+  Future<void> delete(String key) async => values.remove(key);
 }
 
 final class _EvilRoutes extends FakeRoutes {

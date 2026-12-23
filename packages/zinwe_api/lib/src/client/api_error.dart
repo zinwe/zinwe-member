@@ -65,12 +65,16 @@ final class HttpStatusError extends ApiError {
     super.code,
     super.detail,
     this.body,
+    this.retryAfter,
   });
 
   final int statusCode;
 
   /// The decoded body, e.g. DRF field errors `{"version": ["…"]}`.
   final Object? body;
+
+  /// The `Retry-After` header (a 503 "ask later", core C43), if any.
+  final Duration? retryAfter;
 
   @override
   String toString() => 'HttpStatusError($statusCode, $code)';

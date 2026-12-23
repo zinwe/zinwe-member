@@ -258,16 +258,33 @@ final class UploadJob {
           'available': f.available,
         };
 
-  /// The session URL stays out of logs and crash reports.
+  /// The session URL and the file name stay out of logs and crash reports.
   @override
   String toString() =>
-      'UploadJob($id, $name, ${phase.name}, $sent/$size'
+      'UploadJob($id, ${phase.name}, $sent/$size'
       '${sessionUrl == null ? '' : ', session'})';
 }
 
+/// The FileJSON a waiting chat line draws until the server's line lands
+/// (one builder for an upload and a `/drive` pick): the sender's own,
+/// shared, and on Google Drive.
+Map<String, Object?> shownFileJson(ChatFile f) => {
+  'id': f.id,
+  'name': f.name,
+  'size': f.size,
+  'kind': f.kind,
+  'mime': f.mime,
+  'store': f.store,
+  'drive': {'state': f.drive?.state ?? 'ready'},
+  'duration_s': ?f.durationS,
+  'mine': true,
+  'available': true,
+};
+
 /// Where a ready file goes after the bytes are in Drive: a chat line (the
 /// outbox) or a task attach. Errors keep the job in [UploadPhase.sending]
-/// and it is tried again on the next resume.
+/// and it is tried again later; a 4xx refusal (a task gone, private, or
+/// full) stops the job with the server's words.
 typedef UploadDelivery = Future<void> Function(UploadJob job, ChatFile file);
 
 /// Sends the bytes of files picked on this phone to the company's Drive
@@ -285,8 +302,11 @@ final class DriveUploads {
     DateTime Function()? now,
     Random? random,
     this.allowUrl,
+    this.mayRetry,
+    Timer Function(Duration wait, void Function() then)? timer,
   }) : _now = now ?? DateTime.now,
-       _random = random ?? Random.secure();
+       _random = random ?? Random.secure(),
+       _timer = timer ?? Timer.new;
 
   final DriveRoutes routes;
   final UploadTransport transport;
@@ -304,6 +324,22 @@ final class DriveUploads {
   /// Which session URLs take bytes (Google's upload endpoint by default).
   final bool Function(Uri url)? allowUrl;
 
+  /// May a waiting job be tried again on its own now (signed in)? Null:
+  /// always.
+  final bool Function()? mayRetry;
+  final Timer Function(Duration wait, void Function() then) _timer;
+
+  /// Waits before a waiting job is tried again on its own (like the
+  /// outbox): 2, 4 … 60 s, then every 60 s until it goes or [keepFor] ends.
+  static const List<Duration> retryBackoff = [
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 16),
+    Duration(seconds: 32),
+    Duration(seconds: 60),
+  ];
+
   /// The server allows this many sessions per file.
   static const int maxSessions = 5;
 
@@ -314,7 +350,17 @@ final class DriveUploads {
   final Map<String, Future<void>> _running = {};
   final StreamController<List<UploadJob>> _changes =
       StreamController.broadcast();
-  bool _loaded = false;
+
+  /// Cancelled while running: nothing more is stored, said done or
+  /// delivered for these.
+  final Set<String> _cancelled = {};
+  final Map<String, UploadAbort> _aborts = {};
+  final Map<String, Timer> _timers = {};
+  final Map<String, int> _tries = {};
+  Future<void>? _loading;
+
+  /// Bumped by [clearAll], so a read still in flight puts nothing back.
+  int _epoch = 0;
   bool _closed = false;
 
   /// Every job still on this phone, oldest first.
@@ -390,7 +436,7 @@ final class DriveUploads {
       file: reg.file,
     );
     // A file the server already holds (nothing to upload): straight on.
-    if (up == null && reg.file.state == 'ready') {
+    if (up == null && reg.file.drive?.state == 'ready') {
       job = job.copyWith(phase: UploadPhase.sending, sent: size);
     }
     await _put(job);
@@ -406,6 +452,8 @@ final class DriveUploads {
     // then wait on itself.
     final f = _drive(id).whenComplete(() {
       _running.remove(id);
+      _aborts.remove(id);
+      if (!_jobs.containsKey(id)) _cancelled.remove(id);
     });
     _running[id] = f;
     return f;
@@ -421,22 +469,38 @@ final class DriveUploads {
     ]);
   }
 
-  /// Try a stopped job again (a new session if the old one is spent).
+  /// Try a stopped job again (a new session if the old one is spent; a
+  /// file already in Drive is only delivered again).
   Future<void> retry(String id) async {
     await _load();
     final job = _jobs[id];
     if (job == null) return;
-    await _put(job.copyWith(phase: UploadPhase.waiting, clearProblem: true));
+    _tries.remove(id);
+    _timers.remove(id)?.cancel();
+    final inDrive = job.file?.drive?.state == 'ready' && job.sent >= job.size;
+    await _put(
+      job.copyWith(
+        phase: inDrive ? UploadPhase.sending : UploadPhase.waiting,
+        clearProblem: true,
+      ),
+    );
     await run(id);
   }
 
-  /// The member cancelled: the server is told and the copy is deleted.
+  /// The member cancelled: the PUT in flight is stopped, the server is
+  /// told and the copy is deleted. A job cancelled mid-upload is never said
+  /// done nor delivered.
   Future<void> cancel(String id) async {
     await _load();
+    _cancelled.add(id);
+    _timers.remove(id)?.cancel();
+    _aborts[id]?.abort();
     final job = _jobs[id];
-    if (job == null) return;
-    await _tellFailed(job, 'cancelled');
-    await _remove(job);
+    if (job != null) {
+      await _tellFailed(job, 'cancelled');
+      await _remove(job);
+    }
+    if (!_running.containsKey(id)) _cancelled.remove(id);
   }
 
   /// Gives up jobs older than [keepFor] and deletes stray cached copies.
@@ -465,8 +529,18 @@ final class DriveUploads {
   /// Sign-out: every job and every cached copy goes (the next person on
   /// this phone must not send the last one's files).
   Future<void> clearAll() async {
+    _epoch++;
+    for (final a in _aborts.values) {
+      a.abort();
+    }
+    for (final t in _timers.values) {
+      t.cancel();
+    }
+    _cancelled.addAll(_running.keys);
+    _timers.clear();
+    _tries.clear();
     _jobs.clear();
-    _loaded = true;
+    _loading = Future<void>.value();
     try {
       await store.delete(storeKey);
     } on Object {
@@ -483,6 +557,10 @@ final class DriveUploads {
 
   Future<void> dispose() async {
     _closed = true;
+    for (final t in _timers.values) {
+      t.cancel();
+    }
+    _timers.clear();
     await _changes.close();
   }
 
@@ -490,17 +568,42 @@ final class DriveUploads {
 
   Future<void> _drive(String id) async {
     await _load();
+    _timers.remove(id)?.cancel();
     var job = _jobs[id];
-    if (job == null || job.phase == UploadPhase.failed) return;
+    if (job == null ||
+        job.phase == UploadPhase.failed ||
+        _cancelled.contains(id)) {
+      return;
+    }
     try {
       if (job.phase != UploadPhase.sending) {
         job = await _upload(job);
         if (job == null) return;
       }
       final file = job.file;
-      if (file == null) return;
-      await deliver(job, file);
+      if (file == null || _cancelled.contains(id)) return;
+      try {
+        await deliver(job, file);
+      } on HttpStatusError catch (e) {
+        if (!_refusedForGood(e)) rethrow;
+        // A task gone, gone private, or full: the card says why, with
+        // Remove (and Try again once the member made room).
+        final held = _jobs[id];
+        if (held == null) return;
+        await _put(
+          held.copyWith(
+            phase: UploadPhase.failed,
+            problem: e.detail != null && e.detail!.isNotEmpty
+                ? e.detail
+                : "This file couldn't be added. Try again.",
+          ),
+        );
+        await _tellFailedQuietly(held, 'other');
+        return;
+      }
       await _remove(job);
+    } on UploadAborted {
+      return;
     } on _Stop catch (s) {
       final held = _jobs[id];
       if (held == null) return;
@@ -511,8 +614,9 @@ final class DriveUploads {
           problem: s.message,
         ),
       );
+      if (!s.giveUp) _later(id);
     } on Object catch (e) {
-      // Delivery or the server failed: kept, tried again on resume.
+      // Delivery or the server failed: kept, tried again a little later.
       final held = _jobs[id];
       if (held == null) return;
       await _put(
@@ -523,7 +627,29 @@ final class DriveUploads {
               : null,
         ),
       );
+      _later(id);
     }
+  }
+
+  /// A 4xx that trying again will not change (a 409 or 429 may).
+  static bool _refusedForGood(HttpStatusError e) =>
+      const {400, 403, 404, 410, 413, 422}.contains(e.statusCode);
+
+  /// Tries a waiting job again after [retryBackoff], while [mayRetry].
+  void _later(String id) {
+    if (_closed || _cancelled.contains(id)) return;
+    final job = _jobs[id];
+    if (job == null || job.phase == UploadPhase.failed) return;
+    if (!(mayRetry?.call() ?? true)) return;
+    final n = (_tries[id] ?? 0) + 1;
+    _tries[id] = n;
+    final wait = retryBackoff[min(n, retryBackoff.length) - 1];
+    _timers.remove(id)?.cancel();
+    _timers[id] = _timer(wait, () {
+      _timers.remove(id);
+      if (_closed || !(mayRetry?.call() ?? true)) return;
+      unawaited(run(id));
+    });
   }
 
   /// Uploads [job]'s bytes; answers the job ready to deliver.
@@ -538,6 +664,7 @@ final class DriveUploads {
       throw const _Stop('The file is no longer on this phone.', giveUp: true);
     }
     var fresh = false;
+    final abort = _aborts[start.id] = UploadAbort();
     for (var round = 0; round < maxSessions + 1; round++) {
       if (job.sessionUrl == null || _expired(job)) {
         job = await _newSession(job);
@@ -551,11 +678,18 @@ final class DriveUploads {
         session: Uri.parse(job.sessionUrl!),
         chunkBytes: job.chunkBytes,
         allowUrl: allowUrl,
+        abort: abort,
         onProgress: (sent, _) => _progress(start.id, sent),
       );
       try {
         final driveId = await upload.run(from: fresh ? 0 : null);
+        // Cancelled while the last piece was on the wire: never said done.
+        if (_cancelled.contains(start.id)) throw const UploadAborted();
         final ready = await routes.done(fileId, driveId);
+        if (_cancelled.contains(start.id)) {
+          await _tellFailedQuietly(job, 'cancelled');
+          throw const UploadAborted();
+        }
         job = (_jobs[start.id] ?? job).copyWith(
           phase: UploadPhase.sending,
           sent: job.size,
@@ -627,18 +761,24 @@ final class DriveUploads {
 
   void _progress(String id, int sent) {
     final j = _jobs[id];
-    if (j == null || j.sent == sent) return;
+    if (j == null || j.sent == sent || _cancelled.contains(id)) return;
     _jobs[id] = j.copyWith(sent: sent);
     _emit();
   }
 
   Future<void> _tellFailed(UploadJob job, String reason) async {
+    if (job.phase == UploadPhase.sending) return;
+    await _tellFailedQuietly(job, reason);
+  }
+
+  Future<void> _tellFailedQuietly(UploadJob job, String reason) async {
     final id = job.fileId;
-    if (id == null || job.phase == UploadPhase.sending) return;
+    if (id == null) return;
     try {
       await routes.failed(id, reason);
     } on Object {
-      // Best effort: the server times the upload out on its own.
+      // Best effort: the server times the upload out on its own (a file
+      // already in Drive answers 409 `already_on_drive`).
     }
   }
 
@@ -650,12 +790,15 @@ final class DriveUploads {
 
   // --- storage -------------------------------------------------------------
 
-  Future<void> _load() async {
-    if (_loaded) return;
-    _loaded = true;
+  /// One read for every caller: a start() during the read waits for it,
+  /// so nothing saves over the stored jobs.
+  Future<void> _load() => _loading ??= _read();
+
+  Future<void> _read() async {
+    final epoch = _epoch;
     try {
       final raw = await store.read(storeKey);
-      if (raw == null || raw.isEmpty) return;
+      if (raw == null || raw.isEmpty || epoch != _epoch) return;
       final list = jsonDecode(raw);
       if (list is! List) return;
       for (final m in list) {
@@ -676,12 +819,16 @@ final class DriveUploads {
   }
 
   Future<void> _put(UploadJob job) async {
+    // A cancelled job is never stored again.
+    if (_cancelled.contains(job.id)) return;
     _jobs[job.id] = job;
     await _save();
   }
 
   Future<void> _remove(UploadJob job) async {
     _jobs.remove(job.id);
+    _tries.remove(job.id);
+    _timers.remove(job.id)?.cancel();
     await _deleteQuietly(job.path);
     await _save();
   }
@@ -722,6 +869,61 @@ final class DriveUploads {
     for (var i = 0; i < bytes; i++)
       _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
   ].join();
+}
+
+/// Names a file picker leaves in the app's cache: our own `picked-*`
+/// copies, file_picker's folder, image_picker's camera files and gallery
+/// folders (named from a random UUID) and its resized `scaled_*` copies.
+final RegExp _pickerLeftover = RegExp(
+  r'^(picked-.*|file_picker|image_picker.*|scaled_.*|'
+  r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}.*)$',
+);
+
+/// Sign-out: every file this app put in its cache for a member goes
+/// (uploads waiting for Drive, opened files, picker copies). The next
+/// person on this phone must not see or send the last one's files.
+Future<void> wipeFileCache(Future<Directory> Function() cacheDir) async {
+  final Directory base;
+  try {
+    base = await cacheDir();
+    if (!base.existsSync()) return;
+  } on Object {
+    return;
+  }
+  for (final name in const ['uploads', 'opened']) {
+    try {
+      final d = Directory('${base.path}${Platform.pathSeparator}$name');
+      if (d.existsSync()) await d.delete(recursive: true);
+    } on Object {
+      // Nothing to clean.
+    }
+  }
+  try {
+    await for (final e in base.list()) {
+      final name = e.uri.pathSegments.where((p) => p.isNotEmpty).last;
+      if (!_pickerLeftover.hasMatch(name)) continue;
+      try {
+        await e.delete(recursive: true);
+      } on Object {
+        // In use or gone.
+      }
+    }
+  } on Object {
+    // A cache that can't be read is cleaned by the system.
+  }
+}
+
+/// True when [path] is inside [cache] (a picker's copy, safe to delete).
+bool isInCache(String path, Directory cache) {
+  String norm(String p) {
+    final abs = File(p).absolute.path;
+    return Platform.isWindows ? abs.replaceAll('/', r'\').toLowerCase() : abs;
+  }
+
+  final sep = Platform.pathSeparator;
+  final base = norm(cache.path);
+  final root = base.endsWith(sep) ? base : '$base$sep';
+  return norm(path).startsWith(root);
 }
 
 final class _Stop implements Exception {

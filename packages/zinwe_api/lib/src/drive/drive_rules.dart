@@ -59,8 +59,18 @@ const Set<String> riskyExtensions = {
   'jse', 'wsf', 'hta', 'lnk', 'reg', 'jar', 'appx', 'msix',
 };
 
-/// Kinds a task takes (tasks §6.6, L38: no video on tasks).
-const Set<String> taskFileKinds = {'image', 'document', 'audio', 'file'};
+/// Kinds a task takes (`z_devices.task_service.FILE_KINDS`; L38: no video
+/// on tasks, and no sound files: voice notes are chat).
+const Set<String> taskFileKinds = {'image', 'document', 'file'};
+
+/// The server's words when a task refuses a file's type
+/// (`task_service.FILE_TYPE_REFUSED`).
+const String taskFileRefused = "This type of file can't go on a task.";
+
+/// True when a task takes a file with this [name] and [mime]: not a risky
+/// name, and a kind in [taskFileKinds].
+bool taskTakesFile(String name, [String mime = '']) =>
+    !isRiskyName(name) && taskFileKinds.contains(fileKindOf(name, mime));
 
 String _ext(String name) {
   final dot = name.lastIndexOf('.');
@@ -104,12 +114,13 @@ String refusalText(String reason, {String kind = 'file', num? overMb}) =>
     switch (reason) {
       'rule_pc' =>
         overMb == null
-            ? 'Add files from the Zinwe app on your PC.'
+            ? '${_kindWords[kind] ?? 'Files'} are sent from a PC.'
             : '${_kindWords[kind] ?? 'Files'} over ${overMb.toInt()} MB are '
                   'sent from a PC.',
       'direct_chat' =>
         'Files in a direct chat are sent from the Zinwe app on your PC.',
       'private_task' => 'Files on a private task stay on your PC.',
+      'private_note' => 'Files on a private note stay on your PC.',
       _ => 'Add files from the Zinwe app on your PC.',
     };
 
