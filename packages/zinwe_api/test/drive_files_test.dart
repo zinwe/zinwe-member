@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:test/test.dart';
 import 'package:zinwe_api/zinwe_api.dart';
 
@@ -450,6 +451,31 @@ void main() {
       expect(nextByteFrom(null), isNull);
       expect(nextByteFrom('bytes=5-9'), isNull);
     });
+  });
+
+  group('holder online (relay status_url)', () {
+    test(
+      'reads {online}; anything else is unknown; never off a bad link',
+      () async {
+        final adapter = FakeAdapter()
+          ..reply(200, {'online': false})
+          ..reply(200, {'online': true})
+          ..reply(403, {'detail': 'no'});
+        final down = DioFileDownloader(
+          allowHttp: false,
+          dio: Dio()..httpClientAdapter = adapter,
+        );
+        final url = Uri.parse('https://relay.zinwe.io/relay/status/f?t=x');
+        expect(await down.online(url), isFalse);
+        expect(await down.online(url), isTrue);
+        expect(await down.online(url), isNull);
+        expect(
+          await down.online(Uri.parse('http://relay.zinwe.io/relay/status/f')),
+          isNull,
+        );
+        expect(adapter.requests, hasLength(3));
+      },
+    );
   });
 
   group('ticket links', () {

@@ -25,6 +25,10 @@ abstract interface class FileDownloader {
     String savePath, {
     void Function(int received, int total)? onProgress,
   });
+
+  /// The ticket's `status_url` (relay `{online}`): is the PC holding the
+  /// file on now? A Drive ticket is always online. Null when unknown.
+  Future<bool?> online(Uri statusUrl);
 }
 
 /// A ticket link the phone may fetch: `https`, or `http` only when the API
@@ -75,6 +79,27 @@ final class DioFileDownloader implements FileDownloader {
       }
     } on DioException catch (e) {
       throw FileDownloadError(e.type.name, statusCode: e.response?.statusCode);
+    }
+  }
+
+  @override
+  Future<bool?> online(Uri statusUrl) async {
+    if (!isFetchableTicketUrl(statusUrl, allowHttp: allowHttp)) return null;
+    try {
+      final res = await _dio.getUri<Object?>(
+        statusUrl,
+        options: Options(
+          followRedirects: false,
+          responseType: ResponseType.json,
+          validateStatus: (_) => true,
+        ),
+      );
+      final data = res.data;
+      if (res.statusCode != 200 || data is! Map) return null;
+      final on = data['online'];
+      return on is bool ? on : null;
+    } on DioException {
+      return null;
     }
   }
 

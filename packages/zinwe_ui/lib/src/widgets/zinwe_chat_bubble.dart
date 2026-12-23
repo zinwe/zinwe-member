@@ -37,10 +37,22 @@ class ZinweChatBubble extends StatelessWidget {
     this.replyText,
     this.onRetry,
     this.onLongPress,
+    this.content,
+    this.attachment,
+    this.below = const [],
     super.key,
   });
 
   final String body;
+
+  /// Drawn instead of [body]'s plain text (MB9b: text with links).
+  final Widget? content;
+
+  /// A file card, voice note or Secret card above the words (MB9b).
+  final Widget? attachment;
+
+  /// Smart chips, code and link cards under the words (MB9b).
+  final List<Widget> below;
 
   /// Already formatted ("2:36 PM").
   final String time;
@@ -136,7 +148,9 @@ class ZinweChatBubble extends StatelessWidget {
               fontStyle: FontStyle.italic,
             ),
           )
-        : Text(body, style: ZinweType.chat);
+        : content ?? Text(body, style: ZinweType.chat);
+    final attachment = deleted ? null : this.attachment;
+    final showText = deleted || content != null || body.isNotEmpty;
     return GestureDetector(
       onLongPress: deleted ? null : onLongPress,
       child: DecoratedBox(
@@ -154,7 +168,13 @@ class ZinweChatBubble extends StatelessWidget {
                 _Quote(author: replyAuthor, text: replyText),
                 const SizedBox(height: 6),
               ],
-              text,
+              if (attachment != null) ...[
+                attachment,
+                if (showText) const SizedBox(height: 6),
+              ],
+              if (showText || attachment == null) text,
+              if (!deleted)
+                for (final w in below) ...[const SizedBox(height: 6), w],
             ],
           ),
         ),
